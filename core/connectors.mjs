@@ -174,7 +174,7 @@ export function describeOrigin(node, ctx) {
     case "sqlite": return { kind: "sqlite", label: `SQLite: ${upload?.name ?? c.uploadId} · ${c.sourceTable}` };
     case "http": return { kind: "http", label: `HTTP: ${resolveHttpUrl(c, connection)}` };
     case "postgres":
-    case "mysql": return { kind: c.kind, label: `${c.kind === "postgres" ? "PostgreSQL" : "MySQL"}: ${connection?.name ?? "?"} · ${c.query ? "SQL 질의" : c.table}` };
+    case "mysql": return { kind: c.kind, label: `${c.kind === "postgres" ? "PostgreSQL" : "MySQL"}: ${connection?.name ?? "?"} · ${c.query ? "SQL 질의" : c.sourceTable}` };
     case "crawler": return { kind: "crawler", label: `크롤러: ${crawler?.name ?? c.crawlerId}${crawler ? ` v${crawler.version}` : ""}` };
     default: return { kind: c.kind, label: c.kind };
   }

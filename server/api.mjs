@@ -526,9 +526,10 @@ route("DELETE", /^\/api\/crawlers\/([^/]+)$/, async ({ app, match }) => {
   return json({ deleted: true });
 });
 
-route("POST", /^\/api\/crawlers\/([^/]+)\/test-run$/, async ({ app, request, match }) => {
+// /api/crawlers/test-run (unsaved draft, code required) or /api/crawlers/:id/test-run
+route("POST", /^\/api\/crawlers\/(?:([^/]+)\/)?test-run$/, async ({ app, request, match }) => {
   const body = await readJson(request);
-  const crawler = app.store.read().crawlers.find((c) => c.id === match[1]);
+  const crawler = match[1] ? app.store.read().crawlers.find((c) => c.id === match[1]) : { code: text(body.code, 200000, "Python 코드") };
   if (!crawler) throw notFound("크롤러");
   const started = Date.now();
   try {

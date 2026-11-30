@@ -19,8 +19,8 @@ const singular = (word) => (/ies$/.test(word) ? word.replace(/ies$/, "y") : /(se
 export function validateGraphConfig(node) {
   const c = node.config;
   const where = `${node.label}:`;
-  if (!Array.isArray(c.entities) || !c.entities.length || c.entities.length > 30)
-    throw new Error(`${where} 엔티티를 1~30개 정의하세요. '자동 제안'으로 시작할 수 있습니다.`);
+  if (!Array.isArray(c.entities) || c.entities.length > 30)
+    throw new Error(`${where} 엔티티는 30개까지 정의할 수 있습니다.`);
   const names = new Set();
   for (const e of c.entities) {
     if (!ENTITY.test(e?.name ?? "")) throw new Error(`${where} 엔티티 이름은 영문 대문자로 시작해야 합니다. (예: Product)`);
@@ -44,10 +44,10 @@ export function validateGraphConfig(node) {
 async function ensureGraphTables(warehouse) {
   await warehouse.run(`CREATE TABLE IF NOT EXISTS graph.nodes (
     id VARCHAR, entity VARCHAR, entity_label VARCHAR, key VARCHAR, title VARCHAR, properties JSON,
-    source_table VARCHAR, workflow_id VARCHAR, run_id VARCHAR, updated_at TIMESTAMP)`);
+    source_table VARCHAR, workflow_id VARCHAR, run_id VARCHAR, updated_at VARCHAR)`);
   await warehouse.run(`CREATE TABLE IF NOT EXISTS graph.edges (
     source VARCHAR, target VARCHAR, type VARCHAR, label VARCHAR,
-    source_table VARCHAR, workflow_id VARCHAR, run_id VARCHAR, updated_at TIMESTAMP)`);
+    source_table VARCHAR, workflow_id VARCHAR, run_id VARCHAR, updated_at VARCHAR)`);
 }
 
 async function assertColumns(warehouse, table, columns, what) {
@@ -61,9 +61,11 @@ async function assertColumns(warehouse, table, columns, what) {
 export async function buildGraph(node, ctx, log) {
   const { warehouse, workflowId, runId } = ctx;
   const { entities, relations = [] } = node.config;
+  if (!entities.length) throw new Error("엔티티가 없습니다. 그래프 노드에서 '자동 제안'으로 엔티티를 정하고 저장하세요.");
   await ensureGraphTables(warehouse);
   for (const e of entities) await assertColumns(warehouse, e.model, [e.key, e.title, ...(e.properties ?? [])], e.name);
   for (const r of relations) await assertColumns(warehouse, r.model, [r.from.column, r.to.column], r.type);
+  const updatedAt = new Date().toISOString();
   await warehouse.run("DELETE FROM graph.edges WHERE workflow_id = ?", [workflowId]);
   await warehouse.run("DELETE FROM graph.nodes WHERE workflow_id = ?", [workflowId]);
   let nodeCount = 0;
@@ -73,10 +75,10 @@ export async function buildGraph(node, ctx, log) {
     const title = e.title ? `any_value(CAST(${quoteIdent(e.title)} AS VARCHAR))` : "NULL";
     await warehouse.run(
       `INSERT INTO graph.nodes
-       SELECT ? || ':' || k, ?, ?, k, coalesce(t, k), props, ?, ?, ?, now()
+       SELECT ? || ':' || k, ?, ?, k, coalesce(t, k), props, ?, ?, ?, ?
        FROM (SELECT CAST(${quoteIdent(e.key)} AS VARCHAR) AS k, ${title} AS t, ${struct} AS props
              FROM ${tableRef(e.model)} WHERE ${quoteIdent(e.key)} IS NOT NULL GROUP BY 1)`,
-      [e.name, e.name, e.label || e.name, e.model, workflowId, runId],
+      [e.name, e.name, e.label || e.name, e.model, workflowId, runId, updatedAt],
     );
     const count = (await warehouse.query("SELECT count(*)::BIGINT AS n FROM graph.nodes WHERE workflow_id = ? AND entity = ?", [workflowId, e.name])).rows[0].n;
     nodeCount += count;
@@ -90,10 +92,10 @@ export async function buildGraph(node, ctx, log) {
     const total = (await warehouse.query(`SELECT count(*)::BIGINT AS n FROM (${candidates})`)).rows[0].n;
     await warehouse.run(
       `INSERT INTO graph.edges
-       SELECT s, t, ?, ?, ?, ?, ?, now() FROM (${candidates}) c
+       SELECT s, t, ?, ?, ?, ?, ?, ? FROM (${candidates}) c
        WHERE EXISTS (SELECT 1 FROM graph.nodes n WHERE n.id = c.s AND n.workflow_id = ?)
          AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.id = c.t AND n.workflow_id = ?)`,
-      [r.type, r.label || r.type, r.model, workflowId, runId, workflowId, workflowId],
+      [r.type, r.label || r.type, r.model, workflowId, runId, updatedAt, workflowId, workflowId],
     );
     const count = (await warehouse.query("SELECT count(*)::BIGINT AS n FROM graph.edges WHERE workflow_id = ? AND type = ?", [workflowId, r.type])).rows[0].n;
     edgeCount += count;
@@ -213,7 +215,15 @@ export function searchTerms(text) {
 export async function searchEntities(warehouse, text, { entity, limit = 10 } = {}) {
   if (!(await graphReady(warehouse))) return [];
   const terms = searchTerms(text);
-  if (!terms.length) return [];
+  if (!terms.length) {
+    if (!entity) return [];
+    const { rows } = await warehouse.query(
+      `SELECT DISTINCT ON (id) id, entity, entity_label, key, title, CAST(properties AS VARCHAR) AS properties, source_table, run_id, updated_at, 0 AS score
+       FROM graph.nodes WHERE entity = ? ORDER BY id LIMIT ${Math.min(Number(limit) || 10, 50)}`,
+      [entity],
+    );
+    return rows.map(parseNode);
+  }
   const score = terms
     .map(() => `(CASE WHEN lower(title) = ? THEN 6 WHEN lower(title) LIKE ? THEN 4 ELSE 0 END + CASE WHEN lower(key) = ? THEN 5 ELSE 0 END + CASE WHEN lower(CAST(properties AS VARCHAR)) LIKE ? THEN 1 ELSE 0 END + CASE WHEN lower(entity) = ? OR lower(entity_label) = ? THEN 2 ELSE 0 END)`)
     .join(" + ");
