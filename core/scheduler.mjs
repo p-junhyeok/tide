@@ -91,23 +91,23 @@ export async function recordScheduleResult(
   error,
   timestamp = new Date().toISOString(),
 ) {
-  const state = await store.read();
-  const schedule = state.schedules?.find((item) => item.id === scheduleId);
-  if (!schedule) return;
-  schedule.lastRunAt = result?.run.startedAt ?? timestamp;
-  schedule.lastRunId = result?.run.id ?? null;
-  schedule.lastError =
-    error?.message ??
-    (result?.run.status === "failed"
-      ? (result.run.nodes.find((node) => node.status === "failed")?.error ??
-        "예약 실행이 실패했습니다.")
-      : null);
-  await store.write(state);
+  await store.update((state) => {
+    const schedule = state.schedules?.find((item) => item.id === scheduleId);
+    if (!schedule) return;
+    schedule.lastRunAt = result?.run.startedAt ?? timestamp;
+    schedule.lastRunId = result?.run.id ?? null;
+    schedule.lastError =
+      error?.message ??
+      (result?.run.status === "failed"
+        ? (result.run.nodes.find((node) => node.status === "failed")?.error ??
+          "예약 실행이 실패했습니다.")
+        : null);
+  });
 }
 
-// Call inside the same serial queue used for mutations. Claiming the next
-// occurrence before execution prevents duplicate dispatch after a restart;
+// Claiming the next occurrence before execution prevents duplicate dispatch after a restart;
 // a crash after this write can skip that occurrence (no automatic backfill).
+// execute(workflowId, metadata) resolves to {run} once the run finished.
 export async function runDueSchedules(
   store,
   execute,
@@ -116,52 +116,40 @@ export async function runDueSchedules(
   const tick = new Date(timestamp);
   if (!Number.isFinite(tick.getTime()))
     throw new Error("예약 확인 시각이 올바르지 않습니다.");
-  const state = await store.read();
-  const dueIds = (state.schedules ?? [])
-    .filter(
-      (schedule) =>
-        schedule.enabled &&
-        schedule.nextRunAt &&
-        new Date(schedule.nextRunAt).getTime() <= tick.getTime(),
-    )
-    .map((schedule) => schedule.id);
-  const outcomes = [];
-  for (const id of dueIds) {
-    const latest = await store.read();
-    const schedule = latest.schedules?.find((item) => item.id === id);
-    if (
-      !schedule?.enabled ||
-      !schedule.nextRunAt ||
-      new Date(schedule.nextRunAt).getTime() > tick.getTime()
-    )
-      continue;
-    const scheduledFor = schedule.nextRunAt;
-    try {
-      schedule.nextRunAt = computeNextRun(schedule, timestamp);
-    } catch (error) {
-      schedule.enabled = false;
-      schedule.nextRunAt = null;
-      schedule.lastError = error.message;
-      await store.write(latest);
-      outcomes.push({ scheduleId: id, error: error.message });
-      continue;
+  const claimed = await store.update((state) => {
+    const due = [];
+    for (const schedule of state.schedules ?? []) {
+      if (
+        !schedule.enabled ||
+        !schedule.nextRunAt ||
+        new Date(schedule.nextRunAt).getTime() > tick.getTime()
+      )
+        continue;
+      const scheduledFor = schedule.nextRunAt;
+      try {
+        schedule.nextRunAt = computeNextRun(schedule, timestamp);
+        due.push({ id: schedule.id, workflowId: schedule.workflowId, scheduledFor });
+      } catch (error) {
+        schedule.enabled = false;
+        schedule.nextRunAt = null;
+        schedule.lastError = error.message;
+      }
     }
-    await store.write(latest);
+    return due;
+  });
+  const outcomes = [];
+  for (const item of claimed) {
     try {
-      const result = await execute(store, schedule.workflowId, {
+      const result = await execute(item.workflowId, {
         trigger: "scheduled",
-        scheduleId: id,
-        scheduledFor,
+        scheduleId: item.id,
+        scheduledFor: item.scheduledFor,
       });
-      await recordScheduleResult(store, id, result, null, timestamp);
-      outcomes.push({
-        scheduleId: id,
-        runId: result.run.id,
-        status: result.run.status,
-      });
+      await recordScheduleResult(store, item.id, result, null, timestamp);
+      outcomes.push({ scheduleId: item.id, runId: result.run.id, status: result.run.status });
     } catch (error) {
-      await recordScheduleResult(store, id, null, error, timestamp);
-      outcomes.push({ scheduleId: id, error: error.message });
+      await recordScheduleResult(store, item.id, null, error, timestamp);
+      outcomes.push({ scheduleId: item.id, error: error.message });
     }
   }
   return outcomes;

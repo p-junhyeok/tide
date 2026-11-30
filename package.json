@@ -1,9 +1,9 @@
 {
   "name": "tide-data-platform",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "A local-first, visual data workflow workbench.",
+  "description": "Local-first data platform: connect sources, model with SQL, build a knowledge graph and serve it to chatbots over MCP.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=24"
@@ -11,7 +11,14 @@
   "scripts": {
     "start": "node server/local.mjs",
     "dev": "node --watch server/local.mjs",
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "check": "node scripts/check.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.8.0",
+    "@duckdb/node-api": "2.0.0-r.1"
+  },
+  "bin": {
+    "tide-mcp": "bin/tide-mcp.mjs"
   }
 }

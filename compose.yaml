@@ -1,3 +1,4 @@
+name: tide
 services:
   tide:
     build: .
@@ -7,6 +8,17 @@ services:
       HOST: 0.0.0.0
       PORT: 4318
       DATA_DIR: /app/.data
+      # Optional: chatbot LLM. Without these the assistant answers in rule mode.
+      TIDE_LLM_PROVIDER: ${TIDE_LLM_PROVIDER:-}
+      TIDE_LLM_MODEL: ${TIDE_LLM_MODEL:-}
+      TIDE_LLM_BASE_URL: ${TIDE_LLM_BASE_URL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Set to 1 to let HTTP sources reach internal/private APIs.
+      TIDE_ALLOW_PRIVATE_NETWORK: ${TIDE_ALLOW_PRIVATE_NETWORK:-0}
+    extra_hosts:
+      # Reach databases running on your computer as host.docker.internal
+      - "host.docker.internal:host-gateway"
     volumes:
       - tide-data:/app/.data
     restart: unless-stopped
