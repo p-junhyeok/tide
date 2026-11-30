@@ -246,11 +246,25 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
         } else if (node.type === "model") {
           const sql = compileSql(node.config.sql, resolve);
           const refs = await ctx.warehouse.assertSelectOnly(sql);
-          const info = await ctx.warehouse.materialize(outputOf(node), sql, node.config.materialized ?? "table");
-          log(`${info.id} ${info.kind === "view" ? "뷰" : "테이블"}를 만들었습니다. (${info.rowCount.toLocaleString()}건)`);
-          const tests = await ctx.warehouse.runTests(info.id, node.config.tests);
+          const id = outputOf(node);
+          const asView = node.config.materialized === "view";
+          // Tables are written to a staging name, tested, then swapped in, so a failing
+          // test never replaces the last good table (write-audit-publish).
+          const staged = asView ? id : `${node.config.layer}.__tide_${node.config.name}`;
+          const built = await ctx.warehouse.materialize(staged, sql, asView ? "view" : "table");
+          log(`${id} ${asView ? "뷰" : "테이블"}를 만들었습니다. (${built.rowCount.toLocaleString()}건)`);
+          const tests = await ctx.warehouse.runTests(staged, node.config.tests);
           for (const t of tests) log(`테스트 ${t.test}: ${t.status === "passed" ? "통과" : `실패 ${t.failures}건`}`);
           entry.tests = tests;
+          const failed = tests.filter((t) => t.status === "failed");
+          if (failed.length) {
+            if (!asView) {
+              await ctx.warehouse.drop(staged);
+              log(`테스트를 통과하지 못해 기존 ${id}를 그대로 유지합니다.`);
+            }
+            throw Object.assign(new Error(`데이터 테스트 ${failed.length}개 실패: ${failed.map((t) => t.test).join(", ")}`), { noRetry: true });
+          }
+          const info = asView ? built : await ctx.warehouse.publish(staged, id);
           entry.outputRows = info.rowCount;
           datasets.push({
             ...info,
@@ -260,9 +274,6 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
             upstream: refs,
             tests,
           });
-          const failed = tests.filter((t) => t.status === "failed");
-          if (failed.length)
-            throw Object.assign(new Error(`데이터 테스트 ${failed.length}개 실패: ${failed.map((t) => t.test).join(", ")}`), { noRetry: true });
         } else {
           const result = await buildGraph(node, { ...ctx, workflowId: workflow.id, runId: run.id }, log);
           entry.outputRows = result.nodeCount;

@@ -81,6 +81,12 @@ export async function openWarehouse(file = ":memory:") {
     };
   }
 
+  // DuckDB's DROP VIEW IF EXISTS fails when a TABLE has that name (and vice versa).
+  async function dropOtherKind(id, keep) {
+    const info = await tableInfo(id);
+    if (info && info.kind !== keep) await run(`DROP ${info.kind === "view" ? "VIEW" : "TABLE"} ${tableRef(id)}`);
+  }
+
   async function writeTable(id, selectSql, mode = "replace", params) {
     const target = tableRef(id);
     if (mode === "append" && (await tableInfo(id))) {
@@ -92,7 +98,7 @@ export async function openWarehouse(file = ":memory:") {
         params,
       );
     } else {
-      await run(`DROP VIEW IF EXISTS ${target}`);
+      await dropOtherKind(id, "table");
       await run(`CREATE OR REPLACE TABLE ${target} AS ${selectSql}`, params);
     }
     return tableInfo(id);
@@ -133,15 +139,29 @@ export async function openWarehouse(file = ":memory:") {
     return writeTable(id, withMeta(`SELECT * FROM ${reader}`), mode);
   }
 
-  async function loadFromDatabase(id, { kind, connectionString, table, sql }, mode) {
-    const extension = { postgres: "postgres", mysql: "mysql", sqlite: "sqlite" }[kind];
-    if (!extension) throw new Error(`지원하지 않는 데이터베이스입니다: ${kind}`);
+  // source: {kind, connectionString} or {kind: "mysql", params} — MySQL's connection-string parser
+  // has no quoting, so its credentials go through a temporary secret built from SQL literals.
+  async function attach(c, { kind, connectionString, params }, alias) {
+    if (!["postgres", "mysql", "sqlite"].includes(kind)) throw new Error(`지원하지 않는 데이터베이스입니다: ${kind}`);
+    await c.run(`INSTALL ${kind}; LOAD ${kind};`);
+    if (params) {
+      const fields = Object.entries(params)
+        .filter(([, value]) => value != null && value !== "")
+        .map(([key, value]) => `${key.toUpperCase()} ${typeof value === "number" ? value : quoteLiteral(value)}`);
+      await c.run(`CREATE TEMPORARY SECRET ${alias} (TYPE ${kind}, ${fields.join(", ")})`);
+      try {
+        await c.run(`ATTACH '' AS ${alias} (TYPE ${kind}, SECRET ${alias}, READ_ONLY)`);
+      } finally {
+        await c.run(`DROP TEMPORARY SECRET ${alias}`);
+      }
+    } else await c.run(`ATTACH ${quoteLiteral(connectionString)} AS ${alias} (TYPE ${kind}, READ_ONLY)`);
+  }
+
+  async function loadFromDatabase(id, source, mode) {
+    const { kind, table, sql } = source;
     const alias = `src_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
     return withConnection(async (c) => {
-      await c.run(`INSTALL ${extension}; LOAD ${extension};`);
-      await c.run(
-        `ATTACH ${quoteLiteral(connectionString)} AS ${alias} (TYPE ${extension}, READ_ONLY)`,
-      );
+      await attach(c, source, alias);
       try {
         let inner;
         if (sql) {
@@ -163,7 +183,7 @@ export async function openWarehouse(file = ":memory:") {
             `INSERT INTO ${target} BY NAME SELECT * REPLACE (_tide_row + ${max} AS _tide_row) FROM (${withMeta(inner)})`,
           );
         } else {
-          await c.run(`DROP VIEW IF EXISTS ${target}`);
+          await dropOtherKind(id, "table");
           await c.run(`CREATE OR REPLACE TABLE ${target} AS ${withMeta(inner)}`);
         }
       } finally {
@@ -173,15 +193,14 @@ export async function openWarehouse(file = ":memory:") {
     });
   }
 
-  async function testDatabase({ kind, connectionString }) {
+  async function testDatabase(source) {
     const alias = `chk_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
     return withConnection(async (c) => {
-      await c.run(`INSTALL ${kind}; LOAD ${kind};`);
-      await c.run(`ATTACH ${quoteLiteral(connectionString)} AS ${alias} (TYPE ${kind}, READ_ONLY)`);
+      await attach(c, source, alias);
       try {
         const tables = toPlain(
           await c.runAndReadAll(
-            `SELECT schema_name || '.' || table_name AS name FROM duckdb_tables() WHERE database_name = ? ORDER BY 1 LIMIT 200`,
+            `SELECT schema_name || '.' || table_name AS name FROM duckdb_tables() WHERE database_name = ? AND schema_name NOT IN ('information_schema', 'pg_catalog', 'mysql', 'sys', 'performance_schema') ORDER BY 1 LIMIT 200`,
             [alias],
           ),
         );
@@ -194,13 +213,8 @@ export async function openWarehouse(file = ":memory:") {
 
   async function materialize(id, selectSql, materialized = "table") {
     const target = tableRef(id);
-    if (materialized === "view") {
-      await run(`DROP TABLE IF EXISTS ${target}`);
-      await run(`CREATE OR REPLACE VIEW ${target} AS ${selectSql}`);
-    } else {
-      await run(`DROP VIEW IF EXISTS ${target}`);
-      await run(`CREATE OR REPLACE TABLE ${target} AS ${selectSql}`);
-    }
+    await dropOtherKind(id, materialized === "view" ? "view" : "table");
+    await run(`CREATE OR REPLACE ${materialized === "view" ? "VIEW" : "TABLE"} ${target} AS ${selectSql}`);
     return tableInfo(id);
   }
 
@@ -290,17 +304,26 @@ export async function openWarehouse(file = ":memory:") {
     return { ...result, tables };
   }
 
-  async function listTables() {
-    const { rows } = await query(
-      `SELECT table_schema || '.' || table_name AS id, table_type FROM information_schema.tables
-       WHERE table_schema IN ('raw','staging','mart','graph') ORDER BY 1`,
-    );
-    return rows;
+  // Swap a fully built and tested staging table into place in one transaction.
+  async function publish(stagedId, id) {
+    const [, name] = id.split(".");
+    const existing = await tableInfo(id);
+    await withConnection(async (c) => {
+      await c.run("BEGIN TRANSACTION");
+      try {
+        if (existing) await c.run(`DROP ${existing.kind === "view" ? "VIEW" : "TABLE"} ${tableRef(id)}`);
+        await c.run(`ALTER TABLE ${tableRef(stagedId)} RENAME TO ${quoteIdent(name)}`);
+        await c.run("COMMIT");
+      } catch (error) {
+        await c.run("ROLLBACK");
+        throw error;
+      }
+    });
+    return tableInfo(id);
   }
 
   async function drop(id) {
-    await run(`DROP TABLE IF EXISTS ${tableRef(id)}`);
-    await run(`DROP VIEW IF EXISTS ${tableRef(id)}`);
+    await dropOtherKind(id, null);
   }
 
   return {
@@ -312,10 +335,10 @@ export async function openWarehouse(file = ":memory:") {
     loadFromDatabase,
     testDatabase,
     materialize,
+    publish,
     runTests,
     assertSelectOnly,
     select,
-    listTables,
     drop,
     close: () => instance.closeSync(),
   };

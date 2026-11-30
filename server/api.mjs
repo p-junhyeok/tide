@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { validateWorkflow, workspaceIndex, previewModel, resolverFor, newNode, outputOf, compileSql } from "../core/workflow.mjs";
 import { commerceWorkflow } from "../core/state.mjs";
 import { computeNextRun, validateScheduleConfig, recordScheduleResult } from "../core/scheduler.mjs";
-import { CONNECTION_TYPES, FILE_FORMATS, assertFetchable, connectionString, fetchHttpRecords } from "../core/connectors.mjs";
+import { CONNECTION_TYPES, FILE_FORMATS, assertFetchable, databaseSource, fetchHttpRecords, redactSecrets } from "../core/connectors.mjs";
 import { validateCrawler, runCrawler } from "../core/crawler.mjs";
 import { suggestGraph, searchEntities, getEntity, subgraph, graphStats, lineageGraph, lineageOf } from "../core/graph.mjs";
 import { ask } from "../core/assistant.mjs";
@@ -467,12 +467,12 @@ route("POST", /^\/api\/connections\/([^/]+)\/test$/, async ({ app, request, matc
         Object.assign(patch, { status: response.status < 500 ? "connected" : "failed", detail: `HTTP ${response.status}` });
       }
     } else {
-      const tables = await app.warehouse.testDatabase({ kind: connection.type, connectionString: connectionString(connection, secret) });
+      const tables = await app.warehouse.testDatabase(databaseSource(connection, secret));
       Object.assign(patch, { status: "connected", detail: `테이블 ${tables.length}개를 확인했습니다.`, tables });
     }
     patch.error = null;
   } catch (error) {
-    Object.assign(patch, { status: "failed", error: error.name === "TimeoutError" ? "연결 시간이 초과되었습니다." : error.message.split("\n")[0], detail: null });
+    Object.assign(patch, { status: "failed", error: error.name === "TimeoutError" ? "연결 시간이 초과되었습니다." : redactSecrets(error.message.split("\n")[0], secret), detail: null });
   }
   const updated = await app.store.update((draft) => {
     const target = draft.connections.find((c) => c.id === connection.id);

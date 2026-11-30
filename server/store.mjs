@@ -39,7 +39,7 @@ export function createSecrets(file) {
   let cache;
   return {
     async read() {
-      cache ??= await readJsonFile(file, { connections: {}, llm: {} });
+      cache ??= file ? await readJsonFile(file, { connections: {}, llm: {} }) : { connections: {}, llm: {} };
       return structuredClone(cache);
     },
     async update(mutator) {

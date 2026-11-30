@@ -134,26 +134,33 @@ export async function fetchHttpRecords(config, connection, secret, log = () => {
 
 const libpq = (value) => `'${String(value).replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 
-export function connectionString(connection, secret) {
+export function databaseSource(connection, secret) {
   if (connection.type === "postgres")
-    return [
-      `host=${libpq(connection.host)}`,
-      `port=${libpq(connection.port || 5432)}`,
-      `dbname=${libpq(connection.database)}`,
-      `user=${libpq(connection.user)}`,
-      ...(secret?.password ? [`password=${libpq(secret.password)}`] : []),
-      `sslmode=${libpq(connection.sslmode || "prefer")}`,
-      "connect_timeout='10'",
-    ].join(" ");
+    return {
+      kind: "postgres",
+      connectionString: [
+        `host=${libpq(connection.host)}`,
+        `port=${libpq(connection.port || 5432)}`,
+        `dbname=${libpq(connection.database)}`,
+        `user=${libpq(connection.user)}`,
+        ...(secret?.password ? [`password=${libpq(secret.password)}`] : []),
+        `sslmode=${libpq(connection.sslmode || "prefer")}`,
+        "connect_timeout='10'",
+      ].join(" "),
+    };
   if (connection.type === "mysql")
-    return [
-      `host=${libpq(connection.host)}`,
-      `port=${libpq(connection.port || 3306)}`,
-      `database=${libpq(connection.database)}`,
-      `user=${libpq(connection.user)}`,
-      ...(secret?.password ? [`passwd=${libpq(secret.password)}`] : []),
-    ].join(" ");
+    return {
+      kind: "mysql",
+      params: { host: connection.host, port: Number(connection.port || 3306), database: connection.database, user: connection.user, password: secret?.password },
+    };
   throw new Error("데이터베이스 연결이 아닙니다.");
+}
+
+// Database drivers echo the connection string in errors; never let a password reach logs or the UI.
+export function redactSecrets(message, secret) {
+  let text = String(message).replace(/(password|passwd)=('(?:\\.|[^'])*'|\S+)/gi, "$1=***");
+  for (const value of Object.values(secret ?? {})) if (value && value.length >= 3) text = text.split(value).join("***");
+  return text;
 }
 
 export function describeOrigin(node, ctx) {
@@ -164,7 +171,7 @@ export function describeOrigin(node, ctx) {
   switch (c.kind) {
     case "sample": return { kind: "sample", label: `샘플: ${c.sample}` };
     case "file": return { kind: "file", label: `파일: ${upload?.name ?? c.uploadId}` };
-    case "sqlite": return { kind: "sqlite", label: `SQLite: ${upload?.name ?? c.uploadId} · ${c.table}` };
+    case "sqlite": return { kind: "sqlite", label: `SQLite: ${upload?.name ?? c.uploadId} · ${c.sourceTable}` };
     case "http": return { kind: "http", label: `HTTP: ${resolveHttpUrl(c, connection)}` };
     case "postgres":
     case "mysql": return { kind: c.kind, label: `${c.kind === "postgres" ? "PostgreSQL" : "MySQL"}: ${connection?.name ?? "?"} · ${c.query ? "SQL 질의" : c.table}` };
@@ -191,7 +198,7 @@ export async function loadSource(node, ctx, log) {
     if (!upload) throw new Error("업로드한 파일을 찾을 수 없습니다. 파일을 다시 선택하세요.");
     const file = path.join(ctx.uploadsDir, upload.file);
     if (c.kind === "sqlite") {
-      log(`SQLite 파일 '${upload.name}'의 ${c.table} 테이블을 읽습니다.`);
+      log(`SQLite 파일 '${upload.name}'의 ${c.sourceTable} 테이블을 읽습니다.`);
       return warehouse.loadFromDatabase(id, { kind: "sqlite", connectionString: file, table: c.sourceTable }, mode);
     }
     log(`파일 '${upload.name}' (${upload.format})을 읽습니다.`);
@@ -205,11 +212,15 @@ export async function loadSource(node, ctx, log) {
   if (c.kind === "postgres" || c.kind === "mysql") {
     if (!connection || connection.type !== c.kind) throw new Error("선택한 데이터베이스 연결을 찾을 수 없습니다.");
     log(`${connection.name}에서 ${c.query ? "SQL 질의 결과를" : `${c.sourceTable} 테이블을`} 읽습니다.`);
-    return warehouse.loadFromDatabase(
-      id,
-      { kind: c.kind, connectionString: connectionString(connection, secret), table: c.sourceTable, sql: c.query },
-      mode,
-    );
+    try {
+      return await warehouse.loadFromDatabase(
+        id,
+        { ...databaseSource(connection, secret), table: c.sourceTable, sql: c.query },
+        mode,
+      );
+    } catch (error) {
+      throw new Error(redactSecrets(error.message, secret));
+    }
   }
   if (c.kind === "crawler") {
     const crawler = ctx.crawlers?.find((item) => item.id === c.crawlerId);

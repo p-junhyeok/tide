@@ -346,10 +346,14 @@ export function lineageOf(state, target) {
   }
   const nodes = graph.nodes.filter((n) => keep.has(n.id));
   const edges = graph.edges.filter((e) => keep.has(e.source) && keep.has(e.target));
-  const order = ["origin", "raw", "staging", "mart", "graph"];
-  const path = nodes
-    .slice()
-    .sort((a, b) => order.indexOf(a.layer) - order.indexOf(b.layer))
-    .map((n) => n.label);
-  return { target: id, nodes, edges, summary: path.join(" → ") };
+  const label = new Map(nodes.map((n) => [n.id, n.label]));
+  const paths = [];
+  const walk = (current, suffix) => {
+    const parents = edges.filter((e) => e.target === current).map((e) => e.source);
+    if (!parents.length || paths.length >= 20) return paths.push([current, ...suffix]);
+    for (const parent of parents) walk(parent, [current, ...suffix]);
+  };
+  walk(id, []);
+  const summary = paths.map((p) => p.map((n) => label.get(n)).join(" → ")).join("\n");
+  return { target: id, nodes, edges, paths: paths.map((p) => p.map((n) => label.get(n))), summary };
 }

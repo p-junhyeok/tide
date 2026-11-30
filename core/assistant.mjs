@@ -144,7 +144,7 @@ async function answerWithRules(question, ctx) {
     const lineage = target && lineageOf(state, target);
     if (lineage)
       return {
-        answer: `${target}의 출처: ${lineage.summary}`,
+        answer: `${target}의 출처 경로 ${lineage.paths.length}개:\n${lineage.summary}`,
         lineage,
         datasets: lineage.nodes.filter((n) => n.kind === "dataset").map((n) => n.id),
       };
