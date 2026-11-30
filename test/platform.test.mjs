@@ -292,3 +292,19 @@ test("workspace persists across restart; interrupted runs are marked failed; v1 
   await app.close();
   await rm(dir, { recursive: true, force: true });
 });
+
+test("graph entity names must be unique across workflows", async () => {
+  const app = await testApp();
+  const wf = (await call(app, "/api/workflows", "POST", { name: "중복 그래프" })).body;
+  const res = await saveWorkflow(app, {
+    ...wf,
+    nodes: [
+      node("s", "source", "원천", { kind: "sample", sample: "customers", table: "people" }),
+      node("g", "graph", "그래프", { entities: [{ name: "Customer", model: "raw.people", key: "customer_id", title: "name" }], relations: [] }),
+    ],
+    edges: [{ source: "s", target: "g" }],
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.body.error, /엔티티 이름 'Customer'은 다른 워크플로/);
+  await app.close();
+});

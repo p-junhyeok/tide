@@ -21,7 +21,7 @@ export function sqlDependencies(sql) {
 }
 
 export function compileSql(sql, resolveModel) {
-  return String(sql).replace(REF, (_, fn, name) => {
+  return String(sql).trim().replace(/;+\s*$/, "").replace(REF, (_, fn, name) => {
     if (!IDENT.test(name)) throw new Error(`${fn}('${name}'): 이름은 영문 소문자·숫자·밑줄만 사용할 수 있습니다.`);
     if (fn === "source") return tableRef(`raw.${name}`);
     const id = resolveModel(name);
@@ -80,8 +80,13 @@ function validateNodeConfig(node) {
   } else validateGraphConfig(node);
 }
 
+function checkEntityNames(node, externalEntities) {
+  for (const e of node.config.entities ?? [])
+    check(!externalEntities.has(e.name), `${node.label}: 엔티티 이름 '${e.name}'은 다른 워크플로 '${externalEntities.get(e.name)}'의 그래프에서 사용 중입니다. 다른 이름을 쓰세요.`);
+}
+
 // external: Map<datasetId, workflowName> produced by OTHER workflows; externalModels: Map<modelName, datasetId>.
-export function validateWorkflow(workflow, { external = new Map(), externalModels = new Map() } = {}) {
+export function validateWorkflow(workflow, { external = new Map(), externalModels = new Map(), externalEntities = new Map() } = {}) {
   check(
     workflow && typeof workflow.id === "string" && workflow.id &&
       typeof workflow.name === "string" && workflow.name.trim() && workflow.name.length <= 120,
@@ -99,6 +104,7 @@ export function validateWorkflow(workflow, { external = new Map(), externalModel
     check(node.config && typeof node.config === "object" && !Array.isArray(node.config), `${node.label}: 작업 설정이 필요합니다.`);
     check(node.retries == null || (Number.isInteger(node.retries) && node.retries >= 0 && node.retries <= 3), `${node.label}: 재시도는 0~3회입니다.`);
     validateNodeConfig(node);
+    if (node.type === "graph") checkEntityNames(node, externalEntities);
     const output = outputOf(node);
     if (output) {
       check(!outputs.has(output), `${output} 테이블을 두 작업이 만들고 있습니다. 이름을 바꾸세요.`);
@@ -222,7 +228,7 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
     const entry = run.nodes.find((item) => item.nodeId === node.id);
     if (skipped.has(node.id)) {
       entry.status = "skipped";
-      entry.logs.push("앞 단계 작업이 실패해 실행하지 않았습니다.");
+      entry.logs.push(`앞 단계 작업(${run.nodes.filter((n) => n.status === "failed").map((n) => n.label).join(", ")})이 실패해 실행하지 않았습니다.`);
       await onProgress(run);
       continue;
     }
@@ -252,7 +258,7 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
           // test never replaces the last good table (write-audit-publish).
           const staged = asView ? id : `${node.config.layer}.__tide_${node.config.name}`;
           const built = await ctx.warehouse.materialize(staged, sql, asView ? "view" : "table");
-          log(`${id} ${asView ? "뷰" : "테이블"}를 만들었습니다. (${built.rowCount.toLocaleString()}건)`);
+          log(`${id} ${asView ? "뷰를" : "테이블을"} 만들었습니다. (${built.rowCount.toLocaleString()}건)`);
           const tests = await ctx.warehouse.runTests(staged, node.config.tests);
           for (const t of tests) log(`테스트 ${t.test}: ${t.status === "passed" ? "통과" : `실패 ${t.failures}건`}`);
           entry.tests = tests;
@@ -260,7 +266,7 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
           if (failed.length) {
             if (!asView) {
               await ctx.warehouse.drop(staged);
-              log(`테스트를 통과하지 못해 기존 ${id}를 그대로 유지합니다.`);
+              log(`테스트를 통과하지 못해 새 결과를 버렸습니다.${(await ctx.warehouse.tableInfo(id)) ? ` 기존 ${id}는 그대로 유지합니다.` : ""}`);
             }
             throw Object.assign(new Error(`데이터 테스트 ${failed.length}개 실패: ${failed.map((t) => t.test).join(", ")}`), { noRetry: true });
           }
@@ -334,13 +340,15 @@ export function newNode(type, overrides = {}) {
 export function workspaceIndex(state, excludeId) {
   const external = new Map();
   const externalModels = new Map();
+  const externalEntities = new Map();
   for (const workflow of state.workflows) {
     if (workflow.id === excludeId) continue;
     for (const node of workflow.nodes) {
+      if (node.type === "graph") for (const e of node.config.entities ?? []) externalEntities.set(e.name, workflow.name);
       const output = outputOf(node);
       if (output) external.set(output, workflow.name);
       if (node.type === "model") externalModels.set(node.config.name, output);
     }
   }
-  return { external, externalModels };
+  return { external, externalModels, externalEntities };
 }
