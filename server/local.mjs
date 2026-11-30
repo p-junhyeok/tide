@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { createApp } from "./app.mjs";
+import { createApp, allowedHost } from "./app.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dataDir = path.resolve(process.env.DATA_DIR || path.join(root, ".data"));
@@ -55,6 +55,7 @@ const server = http.createServer(async (incoming, outgoing) => {
       ...(!["GET", "HEAD"].includes(method) ? { body: Readable.toWeb(incoming), duplex: "half" } : {}),
     });
     let response = await app.handle(request);
+    if (!response && !allowedHost(incoming.headers.host)) response = new Response("Misdirected request", { status: 421 });
     if (!response)
       response = ["GET", "HEAD"].includes(method) ? await serveStatic(url, method) : new Response("Method not allowed", { status: 405 });
     outgoing.writeHead(response.status, Object.fromEntries(response.headers));

@@ -180,3 +180,16 @@ test("secrets stay out of state, export and API responses; cross-origin writes a
   assert.equal(forged.status, 403);
   await app.close();
 });
+
+test("DNS rebinding: requests for non-local Host names are refused unless allowlisted", async () => {
+  const app = await testApp();
+  const rebound = await app.handle(new Request("http://evil.example:4318/api/state", { headers: { Host: "evil.example:4318" } }));
+  assert.equal(rebound.status, 421);
+  const mcp = await app.handle(new Request("http://evil.example:4318/mcp", { method: "POST", headers: { Host: "evil.example:4318", "Content-Type": "application/json" }, body: "{}" }));
+  assert.equal(mcp.status, 421);
+  assert.equal((await app.handle(new Request("http://127.0.0.1:4318/api/state"))).status, 200);
+  process.env.TIDE_ALLOWED_HOSTS = "tide.lan";
+  assert.equal((await app.handle(new Request("http://tide.lan:4318/api/state"))).status, 200);
+  delete process.env.TIDE_ALLOWED_HOSTS;
+  await app.close();
+});

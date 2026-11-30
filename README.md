@@ -166,7 +166,7 @@ npm test
 npm run check
 ```
 
-`HOST`, `PORT`, `DATA_DIR`로 주소와 저장 위치를 바꿀 수 있습니다.
+`HOST`, `PORT`, `DATA_DIR`로 주소와 저장 위치를 바꿀 수 있습니다. `localhost`·`127.0.0.1`이 아닌 이름으로 접속하려면 `TIDE_ALLOWED_HOSTS`에 추가하세요([보안](SECURITY.md#접속-주소-제한)).
 
 ## 문서
 

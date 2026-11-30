@@ -59,6 +59,8 @@ export async function createApp({ dataDir = null, retryDelayMs, llmFetch, log = 
     });
   app.handle = async (request) => {
     const url = new URL(request.url);
+    if (!allowedHost(request.headers.get("host") ?? url.host))
+      return Response.json({ error: "허용되지 않은 Host입니다. 다른 이름으로 접속하려면 TIDE_ALLOWED_HOSTS에 추가하세요." }, { status: 421 });
     if (url.pathname === "/health") return Response.json({ status: "ok", version: VERSION });
     if (url.pathname === "/mcp") return handleMcpHttp(request, app);
     if (url.pathname.startsWith("/api/")) return handleApi(request, app);
@@ -69,6 +71,16 @@ export async function createApp({ dataDir = null, retryDelayMs, llmFetch, log = 
     app.warehouse.close();
   };
   return app;
+}
+
+// DNS-rebinding guard: a hostile page that rebinds its own domain to 127.0.0.1 is same-origin
+// with itself, so Origin checks alone pass. Only local host names (plus an explicit allowlist) are served.
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "host.docker.internal"];
+export function allowedHost(hostHeader) {
+  if (!hostHeader) return true;
+  const name = hostHeader.replace(/:\d+$/, "").toLowerCase();
+  const extra = (process.env.TIDE_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return LOCAL_HOSTS.includes(name) || extra.includes(name);
 }
 
 async function handleMcpHttp(request, app) {
