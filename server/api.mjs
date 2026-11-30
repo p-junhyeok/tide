@@ -370,7 +370,7 @@ route("POST", /^\/api\/query$/, async ({ app, request }) => {
 
 // Uploads (raw body)
 route("POST", /^\/api\/uploads$/, async ({ app, request, url }) => {
-  const name = text(url.searchParams.get("name") ?? "", 200, "파일 이름").replace(/[/\\]/g, "_");
+  const name = text(url.searchParams.get("name") ?? "", 200, "파일 이름").replace(/[/\\\u0000-\u001f\u007f]/g, "_");
   const ext = path.extname(name).slice(1).toLowerCase();
   const format = { ndjson: "jsonl", db: "sqlite", sqlite3: "sqlite" }[ext] ?? ext;
   if (!FILE_FORMATS.includes(format)) throw new Error("CSV, JSON, JSONL, Parquet, SQLite(.db/.sqlite) 파일만 업로드할 수 있습니다.");

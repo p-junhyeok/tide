@@ -25,7 +25,7 @@ function isPublicAddress(address) {
   }
   if (family === 6) {
     const v = address.toLowerCase();
-    return !["::", "fc", "fd", "fe8", "fe9", "fea", "feb", "ff"].some((p) => v.startsWith(p));
+    return !["::", "fc", "fd", "fe8", "fe9", "fea", "feb", "ff", "64:ff9b:", "2002:"].some((p) => v.startsWith(p));
   }
   return false;
 }
@@ -104,11 +104,16 @@ function authHeaders(connection, secret) {
   return headers;
 }
 
+// With a connection, the request must stay on the connection's origin so its token is never
+// sent to another host.
 export function resolveHttpUrl(config, connection) {
   const raw = String(config.url ?? "").trim();
-  if (connection?.url && !/^https?:\/\//i.test(raw))
-    return new URL(raw.replace(/^\//, ""), connection.url.endsWith("/") ? connection.url : `${connection.url}/`).toString();
-  return raw;
+  if (!connection?.url) return raw;
+  const base = connection.url.endsWith("/") ? connection.url : `${connection.url}/`;
+  const resolved = new URL(/^https?:\/\//i.test(raw) ? raw : raw.replace(/^\//, ""), base);
+  if (resolved.origin !== new URL(base).origin)
+    throw new Error(`연결 '${connection.name}'의 주소(${new URL(base).origin})와 다른 호스트로는 인증 정보를 보낼 수 없습니다. 경로만 입력하세요.`);
+  return resolved.toString();
 }
 
 export async function fetchHttpRecords(config, connection, secret, log = () => {}) {

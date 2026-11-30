@@ -10,8 +10,9 @@ const AGG = [
   { op: "min", re: /가장 적|가장 낮|최소|최저|제일 적|제일 낮|가장 싼|제일 싼/ },
   { op: "avg", re: /평균/ },
   { op: "sum", re: /합계|총합|총 |전체 합|합산/ },
-  { op: "count", re: /몇 개|몇 명|몇 건|개수|건수|몇개|몇명/ },
+  { op: "count", re: /몇 개|몇 명|몇 건|개수|건수|몇개|몇명|분포|\s수(?:는|를|가|$|\?)/ },
 ];
+const position = (question, e) => Math.max(e.label ? question.lastIndexOf(e.label) : -1, question.toLowerCase().lastIndexOf(e.entity.toLowerCase()));
 const won = (value, column) =>
   /원\)|\(원/.test(column.description ?? "") ? `${Math.round(value).toLocaleString("ko-KR")}원` : Number(value).toLocaleString("ko-KR", { maximumFractionDigits: 2 });
 
@@ -37,7 +38,14 @@ async function aggregate(question, ctx) {
   if (!agg || (!target && agg.op !== "count")) return null;
   const dataset = target?.dataset ?? state.datasets.find((d) => d.layer === "mart");
   if (!dataset) return null;
+  // Rule mode only aggregates within one table; questions spanning entities from other tables are left
+  // unanswered rather than answered from the wrong table.
+  const stats = await graphStats(ctx.warehouse);
+  if (stats.entities.some((e) => position(question, e) >= 0 && e.source_table !== dataset.id)) return null;
   const table = tableRef(dataset.id);
+  const groupWord = /(\S+?)\s*별/.exec(question)?.[1] ?? (/분포/.test(question) ? /(\S+?)\s*분포/.exec(question)?.[1] : undefined);
+  const groupColumn = groupWord && dataset.columns.find((c) => !c.name.startsWith("_tide_") && [c.name, ...(c.synonyms ?? [])].some((w) => w === groupWord || groupWord.endsWith(w)));
+  if (groupWord && !groupColumn) return null;
   const filters = [];
   for (const column of dataset.columns.filter((c) => /VARCHAR/.test(c.type) && !c.name.startsWith("_tide_"))) {
     const { rows } = await ctx.warehouse.query(`SELECT DISTINCT CAST(${quoteIdent(column.name)} AS VARCHAR) AS v FROM ${table} LIMIT 51`);
@@ -50,6 +58,19 @@ async function aggregate(question, ctx) {
   const titleColumn = dataset.columns.find((c) => /^(name|title|.+_name)$/.test(c.name))?.name;
   let sql;
   let answer;
+  if (groupColumn) {
+    const g = quoteIdent(groupColumn.name);
+    const expr = agg.op === "count" ? "count(*)" : `${agg.op}(${quoteIdent(target.column.name)})`;
+    sql = `SELECT ${g} AS ${g}, ${expr} AS value, count(*) AS row_count FROM ${table} ${where} GROUP BY 1 ORDER BY value DESC NULLS LAST LIMIT 50`;
+    const { rows } = await ctx.warehouse.query(sql);
+    const opLabel = { avg: "평균", sum: "합계", max: "최대", min: "최소", count: "건수" }[agg.op];
+    const fmt = (v) => (agg.op === "count" ? `${Number(v).toLocaleString("ko-KR")}건` : won(v, target.column));
+    const groupLabel = groupColumn.synonyms?.[0] ?? groupColumn.name;
+    answer = rows.length
+      ? `${scope}${groupLabel}별 ${agg.op === "count" ? "" : `${label} `}${opLabel}: ${rows.map((r) => `${r[groupColumn.name]} ${fmt(r.value)}`).join(", ")}`
+      : `${scope}조회할 데이터가 없습니다.`;
+    return { answer, rows, datasets: [dataset.id], sql };
+  }
   if (agg.op === "max" || agg.op === "min") {
     const exclude = dataset.columns.some((c) => c.name === "_tide_row") ? " EXCLUDE (_tide_row, _tide_loaded_at)" : "";
     sql = `SELECT *${exclude} FROM ${table} ${where} ORDER BY ${quoteIdent(target.column.name)} ${agg.op === "max" ? "DESC" : "ASC"} NULLS LAST LIMIT 5`;
@@ -95,15 +116,24 @@ async function explore(question, ctx) {
   if (!stats.nodeCount) return null;
   const hits = await searchEntities(ctx.warehouse, question, { limit: 10 });
   const named = hits.filter((h) => h.score >= 4);
-  const position = (e) => Math.max(e.label ? question.lastIndexOf(e.label) : -1, question.toLowerCase().lastIndexOf(e.entity.toLowerCase()));
-  const mentionedTypes = stats.entities.filter((e) => position(e) >= 0).sort((a, b) => position(b) - position(a));
+  const mentionedTypes = stats.entities.filter((e) => position(question, e) >= 0).sort((a, b) => position(question, b) - position(question, a));
   if (!named.length) {
     if (!mentionedTypes.length) return null;
     const type = mentionedTypes[0];
+    const listing = /목록|누구|어떤|알려|보여|있어|뭐|무엇/.test(question) && !/분포|비율|가장|많이|적게|순위/.test(question);
+    const scored = await searchEntities(ctx.warehouse, question, { entity: type.entity, limit: 50 });
+    const best = scored.filter((h) => h.score === scored[0]?.score);
+    const filtered = best.length && best.length < type.count;
+    const examples = filtered ? best.map((h) => h.title) : (await searchEntities(ctx.warehouse, "", { entity: type.entity, limit: 10 })).map((h) => h.title);
     return {
-      answer: `${type.label || type.entity}(${type.entity}) 엔티티는 ${type.count}개입니다. 예: ${hits.filter((h) => h.entity === type.entity).slice(0, 5).map((h) => h.title).join(", ") || "-"}`,
+      answer: listing
+        ? filtered
+          ? `질문 조건과 일치하는 ${type.label || type.entity} ${best.length}개: ${examples.join(", ")} (전체 ${type.count}개 중)`
+          : `${type.label || type.entity}(${type.entity})은 ${type.count}개입니다: ${examples.join(", ")}${type.count > examples.length ? " …" : ""}`
+        : `규칙 모드로는 이 질문을 계산하지 못했습니다. 참고로 ${type.label || type.entity}(${type.entity})은 ${type.count}개입니다. 여러 조건을 묶는 질문은 LLM을 연결하거나 데이터셋의 SQL 콘솔을 사용하세요.`,
       entities: [],
       datasets: [type.source_table],
+      unanswered: !listing,
     };
   }
   const top = named.filter((h) => h.score === named[0].score).slice(0, 3);
@@ -138,7 +168,7 @@ async function answerWithRules(question, ctx) {
   const state = ctx.getState();
   if (LINEAGE.test(question)) {
     const stats = await graphStats(ctx.warehouse);
-    const entity = stats.entities.find((e) => question.includes(e.label) || question.toLowerCase().includes(e.entity.toLowerCase()));
+    const entity = stats.entities.filter((e) => position(question, e) >= 0).sort((a, b) => position(question, b) - position(question, a))[0];
     const column = findColumn(state, question);
     const target = state.datasets.find((d) => question.includes(d.id))?.id ?? (entity ? entity.entity : column?.dataset.id);
     const lineage = target && lineageOf(state, target);

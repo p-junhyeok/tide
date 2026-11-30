@@ -27,7 +27,8 @@ export function resolveLlmConfig(settings = {}, secrets = {}, env = process.env)
   const missing =
     provider === "none" ? "LLM이 설정되지 않았습니다." :
     !model ? "모델 이름을 입력하세요." :
-    provider !== "ollama" && !apiKey ? "API 키가 필요합니다." : null;
+    provider === "anthropic" && !apiKey ? "API 키가 필요합니다." :
+    provider === "openai" && !apiKey && baseUrl === "https://api.openai.com/v1" ? "API 키가 필요합니다. (키가 필요 없는 호환 게이트웨이는 기본 주소를 바꾸세요)" : null;
   return { provider, model, apiKey, baseUrl, ready: !missing, missing };
 }
 
@@ -67,7 +68,15 @@ async function askAnthropic(config, messages, runTool, { fetch } = {}) {
   });
   if (final.stop_reason === "refusal")
     throw new Error(`모델이 답변을 거절했습니다.${final.stop_details?.category ? ` (${final.stop_details.category})` : ""}`);
-  return final.content.filter((block) => block.type === "text").map((block) => block.text).join("\n").trim();
+  const text = final.content.filter((block) => block.type === "text").map((block) => block.text).join("\n").trim();
+  if (!text) throw new Error(final.stop_reason === "max_tokens" ? "답변이 너무 길어 중간에 끊겼습니다." : `도구 호출 ${MAX_TOOL_ROUNDS}회 안에 답을 완성하지 못했습니다. 질문을 나눠서 해 보세요.`);
+  return text;
+}
+
+function finalText(content) {
+  const text = String(content ?? "").trim();
+  if (!text) throw new Error("LLM이 빈 답변을 반환했습니다.");
+  return text;
 }
 
 async function postJson(url, body, headers, fetchImpl = fetch) {
@@ -75,7 +84,7 @@ async function postJson(url, body, headers, fetchImpl = fetch) {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120000),
+    signal: AbortSignal.timeout(300000),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`LLM 요청 실패 (HTTP ${response.status}): ${text.slice(0, 300)}`);
@@ -92,13 +101,13 @@ async function askOpenAi(config, messages, runTool, { fetch: fetchImpl } = {}) {
     const data = await postJson(
       `${config.baseUrl.replace(/\/$/, "")}/chat/completions`,
       { model: config.model, messages: history, tools: openAiTools() },
-      { Authorization: `Bearer ${config.apiKey}` },
+      config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {},
       fetchImpl,
     );
     const message = data.choices?.[0]?.message;
     if (!message) throw new Error("LLM 응답에 메시지가 없습니다.");
     history.push(message);
-    if (!message.tool_calls?.length) return String(message.content ?? "").trim();
+    if (!message.tool_calls?.length) return finalText(message.content);
     for (const call of message.tool_calls) {
       let content;
       try {
@@ -109,7 +118,9 @@ async function askOpenAi(config, messages, runTool, { fetch: fetchImpl } = {}) {
       history.push({ role: "tool", tool_call_id: call.id, content });
     }
   }
-  throw new Error(`도구 호출이 ${MAX_TOOL_ROUNDS}회를 넘어 중단했습니다.`);
+  history.push({ role: "user", content: "도구 호출 한도에 도달했습니다. 지금까지의 도구 결과만으로 답하세요." });
+  const data = await postJson(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, { model: config.model, messages: history }, config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}, fetchImpl);
+  return finalText(data.choices?.[0]?.message?.content);
 }
 
 async function askOllama(config, messages, runTool, { fetch: fetchImpl } = {}) {
@@ -124,7 +135,7 @@ async function askOllama(config, messages, runTool, { fetch: fetchImpl } = {}) {
     const message = data.message;
     if (!message) throw new Error("Ollama 응답에 메시지가 없습니다.");
     history.push(message);
-    if (!message.tool_calls?.length) return String(message.content ?? "").trim();
+    if (!message.tool_calls?.length) return finalText(message.content);
     for (const call of message.tool_calls) {
       let content;
       try {
@@ -133,10 +144,12 @@ async function askOllama(config, messages, runTool, { fetch: fetchImpl } = {}) {
       } catch (error) {
         content = `오류: ${error.message}`;
       }
-      history.push({ role: "tool", content });
+      history.push({ role: "tool", tool_name: call.function.name, content });
     }
   }
-  throw new Error(`도구 호출이 ${MAX_TOOL_ROUNDS}회를 넘어 중단했습니다.`);
+  history.push({ role: "user", content: "도구 호출 한도에 도달했습니다. 지금까지의 도구 결과만으로 답하세요." });
+  const data = await postJson(`${config.baseUrl.replace(/\/$/, "")}/api/chat`, { model: config.model, messages: history, stream: false }, {}, fetchImpl);
+  return finalText(data.message?.content);
 }
 
 export async function askLlm(config, messages, runTool, options) {

@@ -283,11 +283,11 @@ export async function openWarehouse(file = ":memory:") {
       if (node.type === "BASE_TABLE") {
         if (node.catalog_name) throw new Error("다른 데이터베이스는 조회할 수 없습니다.");
         if (!node.schema_name && ctes.has(node.table_name)) return;
-        if (!allowSchemas.has(node.schema_name))
+        if (!allowSchemas.has(String(node.schema_name ?? "").toLowerCase()))
           throw new Error(
             `${node.schema_name ? `${node.schema_name}.` : ""}${node.table_name}: ${[...allowSchemas].join(", ")} 스키마의 테이블만 조회할 수 있습니다. 예: mart.product_latest`,
           );
-        tables.add(`${node.schema_name}.${node.table_name}`);
+        tables.add(`${node.schema_name}.${node.table_name}`.toLowerCase());
       }
       for (const value of Object.values(node)) walk(value);
     };
@@ -295,13 +295,26 @@ export async function openWarehouse(file = ":memory:") {
     return [...tables];
   }
 
-  async function select(sql, { limit = 200, params } = {}) {
+  // User and agent SQL is interrupted after a timeout so one runaway query cannot pin the CPU.
+  async function select(sql, { limit = 200, params, timeoutMs = Number(process.env.TIDE_QUERY_TIMEOUT_MS) || 30000 } = {}) {
     const tables = await assertSelectOnly(sql);
-    const result = await query(
-      `SELECT * FROM (${sql}) AS tide_query LIMIT ${Math.min(Math.max(1, Number(limit) || 200), 1000)}`,
-      params,
-    );
-    return { ...result, tables };
+    const capped = Math.min(Math.max(1, Number(limit) || 200), 1000);
+    return withConnection(async (c) => {
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        c.interrupt();
+      }, timeoutMs);
+      try {
+        const result = toPlain(await c.runAndReadAll(`SELECT * FROM (${sql}) AS tide_query LIMIT ${capped}`, params));
+        return { ...result, tables };
+      } catch (error) {
+        if (timedOut) throw new Error(`질의가 ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않아 중단했습니다. 조건을 좁히거나 집계를 줄이세요.`);
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
 
   // Swap a fully built and tested staging table into place in one transaction.

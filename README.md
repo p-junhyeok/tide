@@ -68,7 +68,7 @@ docker compose up --build -d
 - 노드에 입력한 파라미터는 `TIDE_PARAMS` 환경 변수(JSON)로 전달됩니다.
 - 결과는 표준 출력에 JSON 배열 또는 JSON Lines로 쓰거나, `TIDE_OUTPUT_DIR` 폴더에 `output.csv`·`output.json`·`output.jsonl`·`output.parquet` 중 하나를 씁니다.
 - 진행 로그는 표준 오류(`print(..., file=sys.stderr)`)로 남기면 실행 기록에 표시됩니다.
-- 기본 시간 제한은 300초(최대 3600초)입니다. Tide의 비밀 정보와 환경 변수는 크롤러에 전달되지 않습니다.
+- 기본 시간 제한은 300초(최대 3600초)입니다. 환경 변수는 정리해서 전달하지만, 크롤러는 Tide와 같은 권한으로 실행되므로 `.data` 폴더의 파일을 읽을 수 있습니다([보안](SECURITY.md#크롤러-코드-실행)).
 
 Docker 이미지에는 `python3`, `requests`, `beautifulsoup4`가 들어 있습니다. 크롤러별 패키지 설치는 아직 지원하지 않습니다. 예제는 `경쟁사 가격 크롤러 (예제)`를 참고하세요.
 

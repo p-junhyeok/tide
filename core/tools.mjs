@@ -69,8 +69,29 @@ const datasetSummary = (d) => ({
   })),
 });
 
+// Minimal JSON Schema check for the subset the tool schemas use (object, string, integer, enum,
+// required, additionalProperties: false) so agents get a clear error instead of a silent default.
+export function validateToolInput(name, input) {
+  const def = TOOL_DEFS.find((tool) => tool.name === name);
+  if (!def) throw new Error(`알 수 없는 도구입니다: ${name}`);
+  if (input == null) input = {};
+  if (typeof input !== "object" || Array.isArray(input)) throw new Error("arguments는 JSON 객체여야 합니다.");
+  const { properties = {}, required = [] } = def.inputSchema;
+  for (const key of required) if (input[key] == null) throw new Error(`${key}가 필요합니다.`);
+  for (const [key, value] of Object.entries(input)) {
+    const rule = properties[key];
+    if (!rule) throw new Error(`${name}에는 ${key} 인자가 없습니다. 사용 가능: ${Object.keys(properties).join(", ") || "(없음)"}`);
+    if (rule.type === "string" && (typeof value !== "string" || !value.trim())) throw new Error(`${key}는 비어 있지 않은 문자열이어야 합니다.`);
+    if (rule.type === "integer" && (!Number.isInteger(value) || value < (rule.minimum ?? -Infinity) || value > (rule.maximum ?? Infinity)))
+      throw new Error(`${key}는 ${rule.minimum}~${rule.maximum} 사이 정수여야 합니다.`);
+    if (rule.enum && !rule.enum.includes(value)) throw new Error(`${key}는 ${rule.enum.join(", ")} 중 하나여야 합니다.`);
+  }
+  return input;
+}
+
 // ctx: {warehouse, getState: () => state}. Returns {result, datasets: [ids touched]}.
-export async function callTool(name, input = {}, ctx) {
+export async function callTool(name, rawInput, ctx) {
+  const input = validateToolInput(name, rawInput);
   const { warehouse } = ctx;
   const state = ctx.getState();
   switch (name) {
@@ -99,7 +120,7 @@ export async function callTool(name, input = {}, ctx) {
     }
     case "query_sql": {
       const { columns, rows, tables } = await warehouse.select(String(input.sql ?? ""), { limit: Math.min(input.limit ?? 200, 200) });
-      return { result: { columns, rows, rowCount: rows.length }, datasets: tables };
+      return { result: { columns, rows, rowCount: rows.length, sources: sourcesFor(state, tables) }, datasets: tables };
     }
     default:
       throw new Error(`알 수 없는 도구입니다: ${name}`);

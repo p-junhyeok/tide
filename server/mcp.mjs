@@ -14,6 +14,7 @@ const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error
 // Handles one JSON-RPC message. Returns null for notifications (no response body).
 // deps: {toolContext: () => ctx, ask: (question) => answer, version}
 export async function handleMcpMessage(message, deps) {
+  if (Array.isArray(message)) return rpcError(null, -32600, "Batch requests are not supported (MCP 2025-06-18).");
   if (!message || typeof message !== "object" || Array.isArray(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string")
     return rpcError(message?.id, -32600, "Invalid Request");
   const { id, method, params = {} } = message;
@@ -36,9 +37,12 @@ export async function handleMcpMessage(message, deps) {
     else if (method === "tools/call") {
       const name = params.name;
       const args = params.arguments ?? {};
-      if (![...TOOL_DEFS, ASK_TOOL].some((tool) => tool.name === name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
+      if (typeof name !== "string" || ![...TOOL_DEFS, ASK_TOOL].some((tool) => tool.name === name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
+      if (typeof args !== "object" || Array.isArray(args)) return rpcError(id, -32602, "arguments must be an object");
       try {
-        const value = name === "ask" ? await deps.ask(String(args.question ?? "")) : (await callTool(name, args, deps.toolContext())).result;
+        if (name === "ask" && (typeof args.question !== "string" || !args.question.trim() || Object.keys(args).some((k) => k !== "question")))
+          throw new Error("question(문자열) 하나만 입력하세요.");
+        const value = name === "ask" ? await deps.ask(args.question) : (await callTool(name, args, deps.toolContext())).result;
         const structured = Array.isArray(value) ? { items: value } : value;
         result = { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], structuredContent: structured, isError: false };
       } catch (error) {

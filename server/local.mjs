@@ -26,7 +26,13 @@ const types = {
 const publicDir = path.join(root, "public");
 
 async function serveStatic(url, method) {
-  const requested = decodeURIComponent(url.pathname);
+  let requested;
+  try {
+    requested = decodeURIComponent(url.pathname);
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+  if (requested.includes("\0")) return new Response("Bad request", { status: 400 });
   const file = path.resolve(publicDir, `.${requested === "/" ? "/index.html" : requested}`);
   if (file !== publicDir && !file.startsWith(`${publicDir}${path.sep}`)) return new Response("Forbidden", { status: 403 });
   try {

@@ -8,7 +8,7 @@ import { computeNextRun, runDueSchedules } from "../core/scheduler.mjs";
 import { createStore, createSecrets, readJsonFile } from "./store.mjs";
 import { createRunner } from "./runner.mjs";
 import { handleApi, askWith } from "./api.mjs";
-import { handleMcpMessage, allowedMcpOrigin } from "./mcp.mjs";
+import { handleMcpMessage, allowedMcpOrigin, MCP_VERSIONS } from "./mcp.mjs";
 
 export const VERSION = "0.2.0";
 
@@ -87,6 +87,9 @@ async function handleMcpHttp(request, app) {
   if (!allowedMcpOrigin(request.headers.get("origin"), new URL(request.url).host))
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Origin not allowed" } }, { status: 403 });
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+  const version = request.headers.get("mcp-protocol-version");
+  if (version && !MCP_VERSIONS.includes(version))
+    return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: `Unsupported MCP-Protocol-Version: ${version}` } }, { status: 400 });
   let message;
   try {
     message = await request.json();
@@ -94,5 +97,6 @@ async function handleMcpHttp(request, app) {
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, { status: 400 });
   }
   const response = await app.mcp(message);
-  return response ? Response.json(response) : new Response(null, { status: 202 });
+  if (!response) return new Response(null, { status: 202 });
+  return Response.json(response, { status: Array.isArray(message) ? 400 : 200 });
 }
