@@ -1,6 +1,6 @@
 # Tide에 기여하기
 
-Node.js 24 이상 또는 Docker Compose로 실행하세요. 런타임 패키지 설치는 필요하지 않습니다. 실행 방법은 [README](README.md)에 있습니다.
+Node.js 24 이상과 Python 3, 또는 Docker Compose로 실행하세요. 로컬에서는 `npm install` 후 실행합니다. 실행 방법은 [README](README.md)에 있습니다.
 
 ## 변경하고 확인하기
 
@@ -25,13 +25,20 @@ docker compose ps
 
 ## 코드의 책임
 
-- `core/engine.mjs`는 워크플로 검증과 데이터 처리를 담당합니다.
-- `core/scheduler.mjs`는 예약 설정 검증과 다음 실행 시각 계산, 도래한 예약 실행을 담당합니다.
-- `server/api.mjs`는 요청 검증, 외부 HTTP 조회와 상태 변경을 담당합니다.
-- `server/local.mjs`는 HTTP 서버와 JSON 파일 저장을 담당합니다.
-- `public/`은 브라우저 UI이며, `public/schedules.js`는 스케줄 화면과 실행 캘린더를 담당합니다.
+모듈별 책임은 [구조 문서](docs/architecture.md#구성-요소)에 정리했습니다. 주요 원칙은 다음과 같습니다.
 
-실행 엔진에 화면 상태나 파일 경로를 넣지 마세요. 외부 시스템의 검증은 해당 시스템과 연결하는 경계에 두세요. 현재 동작은 [구조 문서](docs/architecture.md)를 기준으로 확인하세요.
+- `core/`는 HTTP와 화면 상태를 모릅니다. 상태 파일 경로나 요청 객체를 넣지 마세요.
+- 외부 시스템 검증(URL, DB 연결, 업로드)은 그 시스템과 만나는 경계에 둡니다.
+- MCP, LLM, 규칙 모드는 `core/tools.mjs`의 같은 도구를 사용합니다. 새 조회 기능은 도구로 추가하세요.
+- 비밀 정보는 `server/store.mjs`의 비밀 저장소에만 둡니다.
+- `public/`은 빌드 없는 브라우저 UI입니다.
+
+PostgreSQL·MySQL 원천을 바꿨다면 컨테이너로 실제 연결을 확인하세요.
+
+```bash
+docker run -d --rm --name pg -e POSTGRES_PASSWORD=pw -p 127.0.0.1:55432:5432 postgres:16-alpine
+docker run -d --rm --name my -e MYSQL_ROOT_PASSWORD=pw -p 127.0.0.1:53306:3306 mysql:8.4
+```
 
 ## 변경 제안에 포함할 내용
 

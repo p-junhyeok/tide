@@ -93,7 +93,7 @@
 | ID | 요구사항 | 우선 | 완료 기준 |
 | --- | --- | --- | --- |
 | K1 | 크롤러 등록: 이름, 설명, Python 코드. 웹 편집기에서 수정 | P0 | 저장 시 버전 번호가 증가하고 최근 20개 버전 보관 |
-| K2 | 실행 계약: 표준 출력에 JSON 배열/JSON Lines를 쓰거나 `TIDE_OUTPUT` 경로에 CSV·JSON·JSONL 파일을 씀 | P0 | 두 방식 모두 raw 테이블 생성 |
+| K2 | 실행 계약: 표준 출력에 JSON 배열/JSON Lines를 쓰거나 `TIDE_OUTPUT_DIR` 폴더에 `output.csv`·`output.json`·`output.jsonl`·`output.parquet`을 씀 | P0 | 두 방식 모두 raw 테이블 생성 |
 | K3 | 격리: 임시 작업 폴더, 시간 제한(기본 300초, 최대 3600초), 표준 출력·오류 각 1MB 제한, Tide 비밀 정보 미전달 | P0 | 시간 초과와 비정상 종료가 다른 오류로 기록 |
 | K4 | 실행 인자: 노드 설정의 `params`를 `TIDE_PARAMS`(JSON) 환경 변수로 전달 | P0 | 같은 크롤러를 다른 파라미터로 재사용 |
 | K5 | Docker 이미지에 `python3`, `requests`, `beautifulsoup4` 포함 | P0 | 컨테이너에서 예제 크롤러 실행 성공 |
@@ -194,7 +194,7 @@ flowchart LR
 | `server/mcp.mjs` | MCP JSON-RPC 처리 |
 | `server/secrets.mjs` | 비밀 정보 분리 저장 |
 
-런타임 의존성은 `@duckdb/node-api` 하나만 추가합니다. LLM과 MCP는 표준 `fetch`와 JSON-RPC로 직접 구현합니다.
+런타임 의존성은 `@duckdb/node-api`와 Claude 호출용 공식 `@anthropic-ai/sdk` 두 개입니다. OpenAI 호환·Ollama 어댑터와 MCP는 표준 `fetch`와 JSON-RPC로 직접 구현합니다.
 
 ## 9. 보안 원칙
 

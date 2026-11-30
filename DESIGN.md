@@ -4,11 +4,11 @@ Active · 2026-11-24. New standalone local-first product. Evidence: conversation
 ## Brand
 Tide: calm, precise, approachable engineering workbench. Show real states and data provenance. No fabricated metrics, fake connected clouds, decorative charts, or fake AI responses.
 ## Product goals
-Connect source, storage, cleaning, quality, mart and data-tool query in one observable journey. First-use success: launch Docker, run sample, inspect real tables and query them. Non-goals: production orchestration, arbitrary remote code, all clouds, authenticated multi-user deployments. Daily/weekly scheduling is real, single-instance, and durable.
+Connect sources (files, HTTP, databases, user crawlers), model them with SQL into marts, turn marts into a confirmed knowledge graph with lineage, and serve it to chatbots over MCP. First-use success: launch Docker, run the sample, browse the graph and ask a question that comes back with sources. Non-goals: multi-user auth, distributed executors, sandboxing untrusted code, all SaaS connectors.
 ## Personas and jobs
-Primary: solo data engineer reviewing and running pipelines. Secondary: analyst inspecting datasets and querying marts. Assume Korean UI, English technical identifiers.
+Primary: PM/analyst who reads SQL but barely codes, connecting company data to a chatbot. Secondary: solo data engineer managing crawlers and schedules; AI app developer consuming the MCP tools. Korean UI, English technical identifiers.
 ## Information architecture
-Workflow editor (default), independent per-workflow schedules and calendar, run history, datasets, connections, AI studio. Supporting workflow switcher, node configuration drawer, template chooser, search and quickstart.
+Workflow editor (default) with source/model/graph nodes, schedules and calendar, run history, datasets with SQL console, knowledge graph (entities + lineage), source management (connections, uploads, crawlers), AI studio (chat, LLM settings, MCP guide).
 ## Design principles
 Progressive disclosure; expose one clear primary action per screen. Make unsupported capabilities explicit. Editing never silently changes an existing execution snapshot. Autosave positions only on explicit save; show unsaved state.
 ## Visual language
@@ -24,7 +24,7 @@ Initial data includes a sample definition and no fabricated execution history. E
 ## Content voice
 Concise Korean, verbs for actions, clear error recovery. Distinguish demo/sample input from real backend execution. No implementation jargon in main flow unless needed for a user decision.
 ## Implementation constraints
-Vanilla modules, Node 24+, no runtime dependencies, Node HTTP server, JSON persistence, Docker volume. Real browser review plus node tests and API smoke. No publishing.
+Vanilla browser modules without a build step, Node 24+, Node HTTP server. Runtime dependencies: @duckdb/node-api (warehouse) and @anthropic-ai/sdk (Claude provider). State and secrets in JSON files, data in DuckDB, Docker volume. Real browser review plus node tests and API smoke. No publishing.
 ## Open questions
 - [ ] Which production cloud and orchestration adapter first? Owner: user; no block on local MVP.
-- [ ] Which LangGraph/LLM provider? Owner: user; MVP uses explicit data-tool mode.
+- [x] LLM provider: pluggable (Anthropic, OpenAI-compatible, Ollama) with rule-mode fallback; agents connect over MCP. Decided 2026-11-30.
