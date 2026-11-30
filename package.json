@@ -13,5 +13,9 @@
     "dev": "node --watch server/local.mjs",
     "test": "node --test",
     "check": "node scripts/check.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.8.0",
+    "@duckdb/node-api": "2.0.0-r.1"
   }
 }

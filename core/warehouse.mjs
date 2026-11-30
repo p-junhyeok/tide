@@ -1,0 +1,322 @@
+import { DuckDBInstance } from "@duckdb/node-api";
+import { writeFile, rm, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+export const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
+export const SCHEMAS = ["raw", "staging", "mart", "graph"];
+const QUERYABLE = new Set(SCHEMAS);
+const NUMERIC = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|DECIMAL|FLOAT|DOUBLE)/;
+const DENIED_FUNCTIONS = /^(getenv|read_|glob|parquet_|sniff_csv|query$|query_table|current_setting|duckdb_secrets|which_secret|install|load)/i;
+
+export const quoteIdent = (name) => `"${String(name).replaceAll('"', '""')}"`;
+export const quoteLiteral = (value) => `'${String(value).replaceAll("'", "''")}'`;
+
+export function assertIdent(name, what = "이름") {
+  if (typeof name !== "string" || !IDENT.test(name))
+    throw new Error(
+      `${what}은 영문 소문자·숫자·밑줄로 시작하는 63자 이하 식별자여야 합니다. (${name ?? "비어 있음"})`,
+    );
+  return name;
+}
+
+export function tableRef(id) {
+  const [schema, name] = String(id).split(".");
+  if (!SCHEMAS.includes(schema) || !IDENT.test(name ?? ""))
+    throw new Error(`올바르지 않은 데이터셋 ID입니다: ${id}`);
+  return `${quoteIdent(schema)}.${quoteIdent(name)}`;
+}
+
+function toPlain(reader) {
+  const types = reader.columnTypes().map(String);
+  const names = reader.columnNames();
+  const rows = reader.getRowObjectsJson().map((row) => {
+    for (let i = 0; i < names.length; i++) {
+      const value = row[names[i]];
+      if (typeof value === "string" && NUMERIC.test(types[i])) {
+        const number = Number(value);
+        if (Number.isSafeInteger(number) || !Number.isInteger(number))
+          row[names[i]] = number;
+      }
+    }
+    return row;
+  });
+  return { columns: names.map((name, i) => ({ name, type: types[i] })), rows };
+}
+
+export async function openWarehouse(file = ":memory:") {
+  const instance = await DuckDBInstance.create(file);
+  const setup = await instance.connect();
+  for (const schema of SCHEMAS)
+    await setup.run(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
+  setup.closeSync();
+
+  async function withConnection(fn) {
+    const connection = await instance.connect();
+    try {
+      return await fn(connection);
+    } finally {
+      connection.closeSync();
+    }
+  }
+  const query = (sql, params) =>
+    withConnection(async (c) => toPlain(await c.runAndReadAll(sql, params)));
+  const run = (sql, params) => withConnection((c) => c.run(sql, params));
+
+  async function tableInfo(id) {
+    const [schema, name] = id.split(".");
+    const { rows } = await query(
+      `SELECT column_name AS name, data_type AS type, table_type
+       FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+       WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position`,
+      [schema, name],
+    );
+    if (!rows.length) return null;
+    const count = await query(`SELECT count(*)::BIGINT AS n FROM ${tableRef(id)}`);
+    return {
+      id,
+      kind: rows[0].table_type === "VIEW" ? "view" : "table",
+      columns: rows.map(({ name, type }) => ({ name, type })),
+      rowCount: count.rows[0].n,
+    };
+  }
+
+  async function writeTable(id, selectSql, mode = "replace", params) {
+    const target = tableRef(id);
+    if (mode === "append" && (await tableInfo(id))) {
+      const max = await query(
+        `SELECT coalesce(max(_tide_row), 0)::BIGINT AS m FROM ${target}`,
+      );
+      await run(
+        `INSERT INTO ${target} BY NAME SELECT * REPLACE (_tide_row + ${max.rows[0].m} AS _tide_row) FROM (${selectSql})`,
+        params,
+      );
+    } else {
+      await run(`DROP VIEW IF EXISTS ${target}`);
+      await run(`CREATE OR REPLACE TABLE ${target} AS ${selectSql}`, params);
+    }
+    return tableInfo(id);
+  }
+
+  const withMeta = (inner) =>
+    `SELECT *, row_number() OVER () AS _tide_row, now() AS _tide_loaded_at FROM (${inner})`;
+
+  async function loadRecords(id, records, mode) {
+    if (!records.length) throw new Error("적재할 레코드가 0건입니다.");
+    const dir = await mkdtemp(path.join(tmpdir(), "tide-load-"));
+    const file = path.join(dir, "records.jsonl");
+    try {
+      await writeFile(
+        file,
+        records.map((row) => JSON.stringify(row)).join("\n"),
+      );
+      return await writeTable(
+        id,
+        withMeta(
+          `SELECT * FROM read_json_auto(${quoteLiteral(file)}, format='newline_delimited', sample_size=-1)`,
+        ),
+        mode,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async function loadFile(id, file, format, mode) {
+    const reader = {
+      csv: `read_csv_auto(${quoteLiteral(file)}, sample_size=-1)`,
+      json: `read_json_auto(${quoteLiteral(file)}, sample_size=-1)`,
+      jsonl: `read_json_auto(${quoteLiteral(file)}, format='newline_delimited', sample_size=-1)`,
+      parquet: `read_parquet(${quoteLiteral(file)})`,
+    }[format];
+    if (!reader) throw new Error(`지원하지 않는 파일 형식입니다: ${format}`);
+    return writeTable(id, withMeta(`SELECT * FROM ${reader}`), mode);
+  }
+
+  async function loadFromDatabase(id, { kind, connectionString, table, sql }, mode) {
+    const extension = { postgres: "postgres", mysql: "mysql", sqlite: "sqlite" }[kind];
+    if (!extension) throw new Error(`지원하지 않는 데이터베이스입니다: ${kind}`);
+    const alias = `src_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    return withConnection(async (c) => {
+      await c.run(`INSTALL ${extension}; LOAD ${extension};`);
+      await c.run(
+        `ATTACH ${quoteLiteral(connectionString)} AS ${alias} (TYPE ${extension}, READ_ONLY)`,
+      );
+      try {
+        let inner;
+        if (sql) {
+          if (kind === "sqlite")
+            throw new Error("SQLite 원천은 테이블 이름으로 읽어 주세요.");
+          inner = `SELECT * FROM ${kind}_query(${quoteLiteral(alias)}, ${quoteLiteral(sql)})`;
+        } else {
+          const parts = String(table ?? "").split(".");
+          if (!parts.length || parts.length > 2 || parts.some((p) => !/^[A-Za-z_][\w$]{0,127}$/.test(p)))
+            throw new Error("원천 테이블 이름은 `table` 또는 `schema.table` 형식으로 입력하세요.");
+          inner = `SELECT * FROM ${alias}.${parts.map(quoteIdent).join(".")}`;
+        }
+        const target = tableRef(id);
+        if (mode === "append" && (await tableInfo(id))) {
+          const max = toPlain(
+            await c.runAndReadAll(`SELECT coalesce(max(_tide_row), 0)::BIGINT AS m FROM ${target}`),
+          ).rows[0].m;
+          await c.run(
+            `INSERT INTO ${target} BY NAME SELECT * REPLACE (_tide_row + ${max} AS _tide_row) FROM (${withMeta(inner)})`,
+          );
+        } else {
+          await c.run(`DROP VIEW IF EXISTS ${target}`);
+          await c.run(`CREATE OR REPLACE TABLE ${target} AS ${withMeta(inner)}`);
+        }
+      } finally {
+        await c.run(`DETACH ${alias}`);
+      }
+      return tableInfo(id);
+    });
+  }
+
+  async function testDatabase({ kind, connectionString }) {
+    const alias = `chk_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    return withConnection(async (c) => {
+      await c.run(`INSTALL ${kind}; LOAD ${kind};`);
+      await c.run(`ATTACH ${quoteLiteral(connectionString)} AS ${alias} (TYPE ${kind}, READ_ONLY)`);
+      try {
+        const tables = toPlain(
+          await c.runAndReadAll(
+            `SELECT schema_name || '.' || table_name AS name FROM duckdb_tables() WHERE database_name = ? ORDER BY 1 LIMIT 200`,
+            [alias],
+          ),
+        );
+        return tables.rows.map((row) => row.name);
+      } finally {
+        await c.run(`DETACH ${alias}`);
+      }
+    });
+  }
+
+  async function materialize(id, selectSql, materialized = "table") {
+    const target = tableRef(id);
+    if (materialized === "view") {
+      await run(`DROP TABLE IF EXISTS ${target}`);
+      await run(`CREATE OR REPLACE VIEW ${target} AS ${selectSql}`);
+    } else {
+      await run(`DROP VIEW IF EXISTS ${target}`);
+      await run(`CREATE OR REPLACE TABLE ${target} AS ${selectSql}`);
+    }
+    return tableInfo(id);
+  }
+
+  async function runTests(id, tests = []) {
+    const target = tableRef(id);
+    const results = [];
+    for (const t of tests) {
+      const columns = String(t.column ?? "")
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const cols = columns.map(quoteIdent).join(", ");
+      let failing;
+      let label;
+      if (t.type === "not_null") {
+        label = `not_null(${columns.join(", ")})`;
+        failing = `SELECT * FROM ${target} WHERE ${columns.map((c) => `${quoteIdent(c)} IS NULL`).join(" OR ")}`;
+      } else if (t.type === "unique") {
+        label = `unique(${columns.join(", ")})`;
+        failing = `SELECT ${cols}, count(*) AS duplicate_count FROM ${target} GROUP BY ALL HAVING count(*) > 1`;
+      } else if (t.type === "accepted_values") {
+        label = `accepted_values(${columns[0]})`;
+        const values = (t.values ?? []).map((v) => quoteLiteral(v)).join(", ");
+        failing = `SELECT ${cols} FROM ${target} WHERE ${quoteIdent(columns[0])}::VARCHAR NOT IN (${values || "NULL"})`;
+      } else if (t.type === "min_rows") {
+        label = `min_rows(${t.min})`;
+        failing = `SELECT count(*) AS row_count FROM ${target} HAVING count(*) < ${Number(t.min)}`;
+      } else throw new Error(`지원하지 않는 테스트입니다: ${t.type}`);
+      const count = await query(`SELECT count(*)::BIGINT AS n FROM (${failing})`);
+      const examples = count.rows[0].n
+        ? (await query(`${failing} LIMIT 5`)).rows
+        : [];
+      results.push({
+        test: label,
+        status: count.rows[0].n ? "failed" : "passed",
+        failures: count.rows[0].n,
+        examples,
+      });
+    }
+    return results;
+  }
+
+  async function assertSelectOnly(sql, { allowSchemas = QUERYABLE } = {}) {
+    if (typeof sql !== "string" || !sql.trim() || sql.length > 20000)
+      throw new Error("SQL을 1~20,000자로 입력하세요.");
+    const { rows } = await query("SELECT json_serialize_sql(?::VARCHAR) AS ast", [sql]);
+    const ast = JSON.parse(rows[0].ast);
+    if (ast.error)
+      throw new Error(
+        /Only SELECT/.test(ast.error_message)
+          ? "SELECT 또는 WITH 문 하나만 사용할 수 있습니다."
+          : `SQL 구문 오류: ${ast.error_message}`,
+      );
+    if (ast.statements.length !== 1)
+      throw new Error("SQL 문은 하나만 입력하세요. 세미콜론으로 여러 문장을 넣을 수 없습니다.");
+    const ctes = new Set();
+    const tables = new Set();
+    const walk = (node) => {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (!node || typeof node !== "object") return;
+      if (node.cte_map?.map) for (const entry of node.cte_map.map) ctes.add(entry.key);
+      if (node.type === "TABLE_FUNCTION")
+        throw new Error("파일·네트워크를 읽는 테이블 함수는 사용할 수 없습니다.");
+      if (node.class === "FUNCTION" && DENIED_FUNCTIONS.test(node.function_name ?? ""))
+        throw new Error(`사용할 수 없는 함수입니다: ${node.function_name}`);
+      if (node.type === "BASE_TABLE") {
+        if (node.catalog_name) throw new Error("다른 데이터베이스는 조회할 수 없습니다.");
+        if (!node.schema_name && ctes.has(node.table_name)) return;
+        if (!allowSchemas.has(node.schema_name))
+          throw new Error(
+            `${node.schema_name ? `${node.schema_name}.` : ""}${node.table_name}: ${[...allowSchemas].join(", ")} 스키마의 테이블만 조회할 수 있습니다. 예: mart.product_latest`,
+          );
+        tables.add(`${node.schema_name}.${node.table_name}`);
+      }
+      for (const value of Object.values(node)) walk(value);
+    };
+    walk(ast.statements);
+    return [...tables];
+  }
+
+  async function select(sql, { limit = 200, params } = {}) {
+    const tables = await assertSelectOnly(sql);
+    const result = await query(
+      `SELECT * FROM (${sql}) AS tide_query LIMIT ${Math.min(Math.max(1, Number(limit) || 200), 1000)}`,
+      params,
+    );
+    return { ...result, tables };
+  }
+
+  async function listTables() {
+    const { rows } = await query(
+      `SELECT table_schema || '.' || table_name AS id, table_type FROM information_schema.tables
+       WHERE table_schema IN ('raw','staging','mart','graph') ORDER BY 1`,
+    );
+    return rows;
+  }
+
+  async function drop(id) {
+    await run(`DROP TABLE IF EXISTS ${tableRef(id)}`);
+    await run(`DROP VIEW IF EXISTS ${tableRef(id)}`);
+  }
+
+  return {
+    query,
+    run,
+    tableInfo,
+    loadRecords,
+    loadFile,
+    loadFromDatabase,
+    testDatabase,
+    materialize,
+    runTests,
+    assertSelectOnly,
+    select,
+    listTables,
+    drop,
+    close: () => instance.closeSync(),
+  };
+}
