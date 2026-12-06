@@ -183,6 +183,7 @@ npm run check
 - [API 사용 예제](docs/api-cookbook.md)
 - [MCP와 챗봇](docs/mcp.md)
 - [로드맵](docs/roadmap.md)
+- [가상 사용자 테스트 보고서](docs/persona-test-report.md) · [검증 기록](docs/verification.md)
 - [기여 방법](CONTRIBUTING.md) · [보안](SECURITY.md)
 
 Apache License 2.0을 적용합니다.
