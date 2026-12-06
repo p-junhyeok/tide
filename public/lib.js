@@ -90,12 +90,37 @@ export async function refreshState() {
 }
 
 let toastTimer;
+// The toast is a manual popover so it shows above an open modal drawer; its text is cleared once hidden.
 export function toast(message, error = false) {
   const el = $("#toast");
+  clearTimeout(toastTimer);
+  if (el.matches(":popover-open")) el.hidePopover();
+  el.showPopover?.();
   el.innerHTML = `${icon(error ? "alert" : "check")}<span>${esc(message)}</span>`;
   el.className = error ? "visible error" : "visible";
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.className = ""), error ? 7000 : 4500);
+  toastTimer = setTimeout(() => {
+    el.className = "";
+    toastTimer = setTimeout(() => {
+      el.textContent = "";
+      if (el.matches(":popover-open")) el.hidePopover();
+    }, 250);
+  }, error ? 7000 : 4500);
+}
+
+const GLOSSARY = [
+  ["원천", "파일·API·DB·크롤러처럼 데이터를 가져오는 출발점"],
+  ["적재", "가져온 데이터를 raw 테이블에 그대로 저장하는 일"],
+  ["계층", "raw(원본) → staging(정제) → mart(분석·챗봇용 결과) 순서로 다듬는 단계"],
+  ["SQL 모델", "SELECT 문 하나로 앞 단계 테이블을 정제·집계해 새 테이블을 만드는 작업"],
+  ["테스트", "실행할 때마다 결과 테이블을 검사하는 규칙(빈 값, 중복, 최소 행 수 등)"],
+  ["지식 그래프", "표의 행을 점(엔티티)과 선(관계)으로 바꿔 챗봇이 따라가며 근거를 찾게 한 것"],
+  ["엔티티", "그래프의 점 하나하나가 되는 대상. 예: 상품, 고객"],
+  ["관계", "엔티티끼리 잇는 선. 예: 고객 —주문함→ 상품"],
+  ["리니지", "어떤 데이터가 어느 원천에서 어떤 단계를 거쳐 만들어졌는지 보여 주는 출처 경로"],
+];
+
+export function glossary(id) {
+  return `<button type="button" class="glossary-btn" popovertarget="${id}" aria-label="용어 설명 열기">${icon("info")}<span>용어 설명</span></button><div popover id="${id}" class="glossary-pop" role="dialog" aria-label="용어 설명"><div class="glossary-head"><strong>용어 설명</strong><button type="button" class="icon-btn" popovertarget="${id}" popovertargetaction="hide" aria-label="용어 설명 닫기">${icon("x")}</button></div><dl>${GLOSSARY.map(([t, d]) => `<div><dt>${t}</dt><dd>${d}</dd></div>`).join("")}</dl></div>`;
 }
 
 const STATUS = {

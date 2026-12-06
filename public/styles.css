@@ -1018,6 +1018,114 @@ input[type="radio"] {
 .field-error:empty {
   display: none;
 }
+.field-warn {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: -6px 0 14px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--amber-bg);
+  border: 1px solid #f2ddb6;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.field-warn:empty {
+  display: none;
+}
+.field-warn > .icon {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: var(--amber);
+  flex-shrink: 0;
+}
+.field-warn strong {
+  color: var(--amber);
+}
+.taken-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 99px;
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: 12px;
+  font-weight: 700;
+}
+.row-problem {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0 0 10px;
+  color: var(--red);
+  font-size: 13px;
+}
+.row-problem .icon {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.glossary-row {
+  margin: -8px 0 14px;
+}
+.glossary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  font-size: 13px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.glossary-btn:hover {
+  color: var(--ink);
+  border-color: var(--border-2);
+}
+.glossary-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+.glossary-pop {
+  width: min(460px, calc(100vw - 32px));
+  max-height: min(80vh, 640px);
+  overflow: auto;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+}
+.glossary-pop::backdrop {
+  background: rgb(20 37 46 / 12%);
+}
+.glossary-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.glossary-pop dl {
+  display: grid;
+  gap: 8px;
+}
+.glossary-pop dl > div {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 10px;
+  font-size: 14px;
+}
+.glossary-pop dt {
+  font-weight: 700;
+}
+.glossary-pop dd {
+  margin: 0;
+  color: var(--ink-2);
+}
 fieldset {
   border: 0;
   padding: 0;
@@ -1372,6 +1480,10 @@ dialog.drawer[open] {
   padding: 12px 48px 0 14px;
   background: var(--surface-2);
 }
+.row-card.invalid {
+  border-color: #f3cfcc;
+  background: var(--red-bg);
+}
 .row-card .remove {
   position: absolute;
   top: 8px;
@@ -1456,6 +1568,12 @@ dialog.drawer[open] {
 }
 .suggest-row small {
   color: var(--muted);
+}
+.suggest-row strong span {
+  display: inline;
+}
+.suggest-row .taken-tag {
+  display: inline-block;
 }
 .link-list {
   display: grid;
@@ -2887,6 +3005,7 @@ dialog.drawer[open] {
 }
 .entity-panel {
   min-height: 360px;
+  scroll-margin-top: 72px;
 }
 .entity-placeholder {
   display: grid;
@@ -3063,8 +3182,13 @@ button.radial-node:focus-visible {
   background-size: 20px 20px;
   max-height: 70vh;
 }
+.lineage-sizer {
+  position: relative;
+  overflow: hidden;
+}
 .lineage-canvas {
   position: relative;
+  transform-origin: 0 0;
 }
 .lineage-canvas svg {
   position: absolute;
@@ -3366,8 +3490,9 @@ button.lin-node:hover {
   align-content: start;
   gap: 16px;
   padding: 16px 2px;
-  max-height: 64vh;
-  overflow: auto;
+}
+.messages > li {
+  scroll-margin-top: 72px;
 }
 .chat-welcome {
   display: grid;
@@ -3482,8 +3607,15 @@ button.lin-node:hover {
   border-top: 1px solid var(--border);
 }
 .chat-input {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   display: flex;
   gap: 8px;
+  margin: 0 -22px;
+  padding: 10px 22px 12px;
+  background: var(--surface);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 .chat-input input {
   min-height: 44px;
@@ -3564,8 +3696,10 @@ button.lin-node:hover {
 /* ---------- toast ---------- */
 #toast {
   position: fixed;
-  right: 24px;
-  bottom: 24px;
+  inset: auto 24px 24px auto;
+  margin: 0;
+  border: 0;
+  overflow: visible;
   z-index: 200;
   display: flex;
   align-items: flex-start;
@@ -3586,6 +3720,15 @@ button.lin-node:hover {
   opacity: 1;
   transform: none;
   pointer-events: auto;
+}
+body:has(dialog[open]) #toast {
+  bottom: 84px;
+}
+@starting-style {
+  #toast.visible {
+    opacity: 0;
+    transform: translateY(20px);
+  }
 }
 #toast.error {
   background: #7c2723;
@@ -3835,6 +3978,11 @@ button.lin-node:hover {
   }
   .chat-input .btn span {
     display: none;
+  }
+  .chat-input {
+    bottom: 64px;
+    margin: 0 -16px;
+    padding: 10px 16px 12px;
   }
   #toast {
     right: 16px;

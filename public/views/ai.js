@@ -19,6 +19,12 @@ const TOOLS = [
   ["ask", "Tide 챗봇과 같은 종합 답변"],
 ];
 
+// Example questions the user has not asked yet, offered after an answer the data could not cover.
+function followUps() {
+  const asked = new Set((store.ui.chat ?? []).filter((m) => m.role === "user").map((m) => m.content));
+  return EXAMPLES.filter((q) => !asked.has(q)).slice(0, 3);
+}
+
 const modeLabel = (mode) => (mode === "rules" ? "규칙 모드" : mode?.startsWith("llm:") ? `LLM: ${mode.slice(4)}` : mode || "알 수 없음");
 
 function message(m, i) {
@@ -37,7 +43,7 @@ function message(m, i) {
     r.sources?.length
       ? `<ul>${r.sources.map((s) => `<li>${layerTag(s.layer)}<button type="button" class="link mono" data-action="ds-open" data-id="${esc(s.datasetId)}">${esc(s.datasetId)}</button><span class="hint">갱신 ${date(s.updatedAt)}</span>${s.runId ? `<button type="button" class="link mono hint" data-action="run-detail" data-id="${esc(s.runId)}">실행 ${esc(s.runId.slice(4, 12))}</button>` : ""}</li>`).join("")}</ul>`
       : '<p class="hint">사용한 데이터셋이 없습니다.</p>'
-  }</div>${i === store.ui.chat.length - 1 && r.unanswered ? `<p class="hint">${icon("info")}질문을 바꾸거나, 모델 컬럼에 동의어를 추가하면 규칙 모드가 더 많은 질문에 답할 수 있습니다.</p>` : ""}</div></li>`;
+  }</div>${i === store.ui.chat.length - 1 && r.unanswered ? `<div class="answer-block follow-ups"><p class="hint">${icon("info")}질문을 바꾸거나, 모델 컬럼에 동의어를 추가하면 규칙 모드가 더 많은 질문에 답할 수 있습니다. 이렇게 물어보세요:</p><div class="chips">${followUps().map((q) => `<button type="button" class="chip" data-action="ai-example" data-q="${esc(q)}" ${store.ui.asking ? "disabled" : ""}>${icon("chat")}${esc(q)}</button>`).join("")}</div></div>` : ""}</div></li>`;
 }
 
 function chatPanel() {
@@ -82,6 +88,7 @@ async function ask(question) {
   const history = ui.chat.slice(-10).map((m) => ({ role: m.role, content: m.role === "user" ? m.content : m.result?.answer ?? m.error ?? "" })).filter((m) => m.content);
   ui.chat.push({ role: "user", content: question.trim() });
   ui.asking = true;
+  ui.chatScroll = true;
   rerender();
   try {
     ui.chat.push({ role: "assistant", result: await api("/chat", { json: { question: question.trim(), history } }) });
@@ -89,6 +96,7 @@ async function ask(question) {
     ui.chat.push({ role: "assistant", error: error.message });
   } finally {
     ui.asking = false;
+    ui.chatScroll = true;
     rerender();
     $("#chat-q")?.focus();
   }
@@ -97,8 +105,10 @@ async function ask(question) {
 export default {
   render,
   mount() {
-    const list = $(".messages");
-    if (list) list.scrollTop = list.scrollHeight;
+    if (store.ui.chatScroll) {
+      store.ui.chatScroll = false;
+      [...document.querySelectorAll(".messages > .msg.user")].at(-1)?.scrollIntoView({ block: "start" });
+    }
   },
   actions: {
     "ai-example": (el) => ask(el.dataset.q),

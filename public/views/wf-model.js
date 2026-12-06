@@ -9,6 +9,10 @@ export const isDirty = (id = store.ui.workflowId) => drafts.has(id);
 
 export function editable() {
   const id = store.ui.workflowId;
+  if (store.ui.saveError?.id === id) {
+    store.ui.saveError = null;
+    document.querySelector(".save-error")?.remove();
+  }
   if (!drafts.has(id)) {
     drafts.set(id, structuredClone(saved(id)));
     rerender();
@@ -64,6 +68,27 @@ export function externalModels(excludeId = store.ui.workflowId) {
   for (const w of store.state.workflows)
     if (w.id !== excludeId) for (const n of w.nodes) if (n.type === "model") out.push({ name: n.config.name, id: outputOf(n), workflow: w.name });
   return out;
+}
+
+export const CONFLICT_HINT = "샘플 데이터 이름과 겹치면 샘플 워크플로를 '테이블과 지식 그래프 데이터도 함께 삭제'로 지우거나 다른 이름을 쓰세요.";
+
+// Names the server rejects on save because another (saved) workflow already owns them.
+export function externalOwners(excludeId = store.ui.workflowId) {
+  const outputs = new Map();
+  const models = new Map();
+  const entities = new Map();
+  for (const w of store.state.workflows) {
+    if (w.id === excludeId) continue;
+    for (const n of w.nodes) {
+      if (n.type === "graph") {
+        for (const e of n.config.entities ?? []) if (e.name) entities.set(e.name, w.name);
+        continue;
+      }
+      outputs.set(outputOf(n), w.name);
+      if (n.type === "model") models.set(n.config.name, w.name);
+    }
+  }
+  return { outputs, models, entities };
 }
 
 export function topoLayers(wf) {

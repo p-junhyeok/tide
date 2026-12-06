@@ -1,8 +1,8 @@
-import { $, api, button, closeDialog, confirmDialog, dialogHead, esc, fmt, icon, modal, navigate, refreshState, rerender, store, toast } from "../lib.js";
+import { $, api, button, closeDialog, confirmDialog, dialogHead, esc, fmt, glossary, icon, modal, navigate, refreshState, rerender, store, toast } from "../lib.js";
 import { renderScheduleForm } from "../schedules.js";
 import { TYPES, SOURCE_KINDS, openNode, refreshDrawer, actions as editorActions } from "./node-editor.js";
 import { isActive, latestRun, runNodesHtml, runSummaryHtml, startRun } from "./runs.js";
-import { current, drafts, editable, isDirty, nodeById, outputOf, saved, takenNames, topoLayers, uniqueName } from "./wf-model.js";
+import { CONFLICT_HINT, current, drafts, editable, isDirty, nodeById, outputOf, saved, takenNames, topoLayers, uniqueName } from "./wf-model.js";
 
 const NODE_W = 236;
 const NODE_H = 120;
@@ -22,7 +22,7 @@ function renderNode(n, run) {
   const statusLine = r
     ? `<span class="node-state ${status}">${status === "running" ? '<span class="pulse"></span>' : icon(status === "succeeded" ? "check" : status === "failed" ? "x" : "clock")}${STATUS_TEXT[status] ?? status}${r.attempts > 1 ? ` · ${r.attempts}번째 시도` : ""}</span><span>${status === "succeeded" ? (n.type === "graph" ? `${fmt(r.outputRows)} 노드` : `${fmt(r.outputRows)}행`) : ""}</span>`
     : `<span class="node-state idle">${run && isActive(run) ? "대기" : "실행 기록 없음"}</span>`;
-  return `<div class="flow-node ${t.color} ${status || ""} ${store.ui.nodeId === n.id && $("#dialog").open ? "selected" : ""} ${connecting === n.id ? "connect-source" : ""}" style="left:${n.x}px;top:${n.y}px" data-node="${esc(n.id)}"><button type="button" class="node-body" data-action="wf-node" data-id="${esc(n.id)}" aria-label="${esc(n.label)} · ${t.name}${r ? ` · ${STATUS_TEXT[status] ?? status}` : ""}${connecting && connecting !== n.id ? " · 여기로 연결" : " · 설정 열기"}"><span class="node-top"><span class="node-icon">${icon(t.icon)}</span><span class="node-type">${t.name}</span></span><strong class="node-label">${esc(n.label)}</strong><span class="node-detail">${nodeDetail(n)}</span><span class="node-footer">${statusLine}</span></button>${n.type !== "graph" ? `<button type="button" class="port out" data-action="wf-port" data-id="${esc(n.id)}" aria-label="${esc(n.label)}에서 연결 시작" title="연결 시작">${icon("plus")}</button>` : ""}${n.type !== "source" ? '<span class="port in" aria-hidden="true"></span>' : ""}</div>`;
+  return `<div class="flow-node ${t.color} ${status || ""} ${store.ui.selectedId === n.id ? "selected" : ""} ${connecting === n.id ? "connect-source" : ""}" style="left:${n.x}px;top:${n.y}px" data-node="${esc(n.id)}"><button type="button" class="node-body" data-action="wf-node" data-id="${esc(n.id)}" aria-label="${esc(n.label)} · ${t.name}${r ? ` · ${STATUS_TEXT[status] ?? status}` : ""}${connecting && connecting !== n.id ? " · 여기로 연결" : " · 설정 열기"}"><span class="node-top"><span class="node-icon">${icon(t.icon)}</span><span class="node-type">${t.name}</span></span><strong class="node-label">${esc(n.label)}</strong><span class="node-detail">${nodeDetail(n)}</span><span class="node-footer">${statusLine}</span></button>${n.type !== "graph" ? `<button type="button" class="port out" data-action="wf-port" data-id="${esc(n.id)}" aria-label="${esc(n.label)}에서 연결 시작" title="연결 시작">${icon("plus")}</button>` : ""}${n.type !== "source" ? '<span class="port in" aria-hidden="true"></span>' : ""}</div>`;
 }
 
 function edgePath(a, b) {
@@ -85,7 +85,7 @@ function render() {
   const width = Math.max(960, ...wf.nodes.map((n) => n.x + NODE_W + 80));
   const height = Math.max(480, ...wf.nodes.map((n) => n.y + NODE_H + 60));
   const zoom = ui.zoom ?? 1;
-  return `${quickstart()}<section class="wf-header" aria-label="워크플로 정보"><div class="wf-title"><span class="wf-tile">${icon("workflow")}</span><div class="wf-name"><label for="workflow-select" class="sr-only">워크플로 선택</label><div class="select-wrap"><select id="workflow-select">${state.workflows.map((w) => `<option value="${esc(w.id)}" ${w.id === wf.id ? "selected" : ""}>${esc((drafts.get(w.id) ?? w).name)}${isDirty(w.id) ? " (저장 전)" : ""}</option>`).join("")}</select></div><button type="button" class="icon-btn" data-action="wf-info" aria-label="이름과 설명 편집" title="이름과 설명 편집">${icon("edit")}</button><span class="save-state ${dirty ? "dirty" : ""}" role="status">${dirty ? `${icon("info")}저장 전 변경 있음` : `${icon("check")}저장됨`}</span></div><p class="wf-desc">${esc(wf.description || "설명이 없습니다.")}</p></div><div class="wf-actions">${button("", "wf-new", { icon: "plus", class: "ghost", label: "새 워크플로" })}${button("", "wf-delete", { icon: "trash", class: "ghost", label: "워크플로 삭제" })}${button(schedules.length ? `스케줄 ${schedules.length}개` : "스케줄 설정", "wf-schedule", { icon: "calendar" })}${button(ui.saving ? "저장 중…" : "저장", "wf-save", { icon: "save", disabled: !dirty || ui.saving })}${button(running ? "실행 중…" : dirty ? "저장 후 실행" : "실행", "wf-run", { primary: true, icon: "play", disabled: running || ui.saving || !wf.nodes.length })}</div>${ui.saveError?.id === wf.id ? `<div class="callout error save-error" role="alert">${icon("alert")}<div><strong>저장하지 못했습니다</strong><p>${esc(ui.saveError.message)}</p></div><button type="button" class="icon-btn" data-action="wf-dismiss-error" aria-label="오류 닫기">${icon("x")}</button></div>` : ""}</section>
+  return `${quickstart()}<section class="wf-header" aria-label="워크플로 정보"><div class="wf-title"><span class="wf-tile">${icon("workflow")}</span><div class="wf-name"><label for="workflow-select" class="sr-only">워크플로 선택</label><div class="select-wrap"><select id="workflow-select">${state.workflows.map((w) => `<option value="${esc(w.id)}" ${w.id === wf.id ? "selected" : ""}>${esc((drafts.get(w.id) ?? w).name)}${isDirty(w.id) ? " (저장 전)" : ""}</option>`).join("")}</select></div><button type="button" class="icon-btn" data-action="wf-info" aria-label="이름과 설명 편집" title="이름과 설명 편집">${icon("edit")}</button>${glossary("glossary-wf")}<span class="save-state ${dirty ? "dirty" : ""}" role="status">${dirty ? `${icon("info")}저장 전 변경 있음` : `${icon("check")}저장됨`}</span></div><p class="wf-desc">${esc(wf.description || "설명이 없습니다.")}</p></div><div class="wf-actions">${button("", "wf-new", { icon: "plus", class: "ghost", label: "새 워크플로" })}${button("", "wf-delete", { icon: "trash", class: "ghost", label: "워크플로 삭제" })}${button(schedules.length ? `스케줄 ${schedules.length}개` : "스케줄 설정", "wf-schedule", { icon: "calendar" })}${button(ui.saving ? "저장 중…" : "저장", "wf-save", { icon: "save", disabled: !dirty || ui.saving })}${button(running ? "실행 중…" : dirty ? "저장 후 실행" : "실행", "wf-run", { primary: true, icon: "play", disabled: running || ui.saving || !wf.nodes.length })}</div>${ui.saveError?.id === wf.id ? `<div class="callout error save-error" role="alert">${icon("alert")}<div><strong>저장하지 못했습니다</strong><p>${esc(ui.saveError.message)}</p>${/다른 워크플로|사용 중/.test(ui.saveError.message) && !ui.saveError.message.includes("함께 삭제") ? `<p class="hint">${esc(CONFLICT_HINT)}</p>` : ""}</div><button type="button" class="icon-btn" data-action="wf-dismiss-error" aria-label="오류 닫기">${icon("x")}</button></div>` : ""}</section>
 <section class="editor" aria-label="워크플로 편집기"><aside class="palette" aria-label="작업 추가"><h2>작업 추가</h2>${Object.entries(TYPES)
     .map(([type, t]) => {
       const disabled = type === "graph" && hasGraph;
@@ -106,6 +106,11 @@ function mount() {
   const scroller = $("#canvas-scroll");
   if (store.ui.canvasScroll) [scroller.scrollLeft, scroller.scrollTop] = store.ui.canvasScroll;
   scroller.addEventListener("scroll", () => (store.ui.canvasScroll = [scroller.scrollLeft, scroller.scrollTop]), { passive: true });
+  canvas.addEventListener("click", (e) => {
+    if (e.target !== canvas || !store.ui.selectedId) return;
+    store.ui.selectedId = null;
+    rerender();
+  });
   canvas.addEventListener("pointerdown", (e) => {
     const body = e.target.closest(".node-body");
     if (!body || e.button !== 0 || store.ui.connectFrom) return;
@@ -145,7 +150,9 @@ function mount() {
       body.removeEventListener("pointerup", up);
       body.removeEventListener("pointercancel", up);
       if (moved) {
+        // Swallow only the click that ends this drag; if the browser never fires it, the next real click still works.
         store.ui.suppressClick = true;
+        setTimeout(() => (store.ui.suppressClick = false), 0);
         store.ui.dragging = false;
         rerender();
       }
@@ -190,10 +197,34 @@ async function run() {
   }
 }
 
-function nextPosition(wf, type) {
-  const column = { source: 40, model: 360, graph: 1000 }[type];
-  const inColumn = wf.nodes.filter((n) => Math.abs(n.x - column) < NODE_W);
-  return { x: column, y: inColumn.length ? Math.max(...inColumn.map((n) => n.y)) + NODE_H + 50 : 40 };
+const overlaps = (wf, x, y) => wf.nodes.some((n) => Math.abs(n.x - x) < NODE_W + 24 && Math.abs(n.y - y) < NODE_H + 24);
+
+// Right of the selected node if any, otherwise the first free slot inside the visible part of the canvas.
+function nextPosition(wf, type, anchor) {
+  const step = NODE_H + 40;
+  if (anchor) {
+    const x = anchor.x + NODE_W + 80;
+    let y = anchor.y;
+    while (overlaps(wf, x, y)) y += step;
+    return { x, y };
+  }
+  const scroller = $("#canvas-scroll");
+  const zoom = store.ui.zoom ?? 1;
+  const left = (scroller?.scrollLeft ?? 0) / zoom;
+  const top = (scroller?.scrollTop ?? 0) / zoom;
+  const width = Math.max(NODE_W + 80, (scroller?.clientWidth ?? 960) / zoom);
+  const height = Math.max(NODE_H + 80, (scroller?.clientHeight ?? 480) / zoom);
+  const columns = Math.max(1, Math.floor((width - 40) / (NODE_W + 80)));
+  const preferred = Math.min(columns - 1, { source: 0, model: 1, graph: 2 }[type]);
+  const order = [preferred, ...Array.from({ length: columns }, (_, i) => i).filter((i) => i !== preferred)];
+  for (const col of order) {
+    const x = Math.round(left + 40 + col * (NODE_W + 80));
+    for (let y = Math.round(top + 40); y + NODE_H <= top + height; y += step) if (!overlaps(wf, x, y)) return { x, y };
+  }
+  const x = Math.round(left + 40 + preferred * (NODE_W + 80));
+  let y = Math.round(top + 40);
+  while (overlaps(wf, x, y)) y += step;
+  return { x, y };
 }
 
 function autoLayout() {
@@ -284,6 +315,7 @@ export default {
       wf.nodes = wf.nodes.filter((n) => n.id !== id);
       wf.edges = wf.edges.filter((e) => e.source !== id && e.target !== id);
       store.ui.nodeId = null;
+      if (store.ui.selectedId === id) store.ui.selectedId = null;
       rerender();
     },
     "wf-add-node": async (el) => {
@@ -299,12 +331,18 @@ export default {
         template.config.sql = lastSource ? `select *\nfrom {{ source('${lastSource.config.table}') }}` : "select 1 as id";
       }
       if (count) template.label = `${template.label} ${count + 1}`;
-      Object.assign(template, nextPosition(wf, type));
+      const anchor = nodeById(store.ui.selectedId, wf);
+      Object.assign(template, nextPosition(wf, type, anchor));
       wf.nodes.push(template);
+      const linked = anchor && anchor.type !== "graph" && type !== "source";
+      if (linked) wf.edges.push({ source: anchor.id, target: template.id });
+      store.ui.connectFrom = null;
       store.ui.preview = null;
       store.ui.suggest = null;
       rerender();
+      $(`[data-node="${CSS.escape(template.id)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
       openNode(template.id);
+      if (linked) toast(`'${anchor.label}' 다음에 연결했습니다.`);
     },
     "wf-layout": autoLayout,
     "wf-zoom": (el) => {
@@ -313,6 +351,10 @@ export default {
     },
     "wf-save": save,
     "wf-run": run,
+    "ne-save-run": async () => {
+      closeDialog();
+      await run();
+    },
     "wf-dismiss-error": () => {
       store.ui.saveError = null;
       rerender();
@@ -383,6 +425,7 @@ export default {
     if (e.target.id === "workflow-select") {
       store.ui.workflowId = e.target.value;
       store.ui.connectFrom = null;
+      store.ui.selectedId = null;
       store.ui.canvasScroll = null;
       rerender();
       return true;

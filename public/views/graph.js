@@ -66,10 +66,11 @@ async function listEntities(entity, render = true, { filter = true } = {}) {
 
 function statsBlock() {
   const s = g.stats;
+  const labelOf = (entity) => s.entities.find((e) => e.entity === entity)?.label || entity;
   return `<div class="graph-stats"><div class="stat-group"><h3>엔티티 <span class="count">${fmt(s.nodeCount)}</span></h3><div class="stat-chips">${s.entities
     .map((e) => `<button type="button" class="stat-chip ${colorOf(e.entity)} ${store.ui.graphFilter === e.entity ? "active" : ""}" data-action="gr-filter" data-entity="${esc(e.entity)}" aria-pressed="${store.ui.graphFilter === e.entity}"><span class="dot"></span><strong>${esc(e.label || e.entity)}</strong><span class="mono">${esc(e.entity)}</span><b>${fmt(e.count)}</b></button>`)
     .join("")}</div></div><div class="stat-group"><h3>관계 <span class="count">${fmt(s.edgeCount)}</span></h3><ul class="relation-stats">${s.relations
-    .map((r) => `<li><span class="mono">${esc(r.from_entity)}</span>${icon("arrow")}<span class="mono">${esc(r.to_entity)}</span><span class="rel-label">${esc(r.label || r.type)}</span><b>${fmt(r.count)}</b></li>`)
+    .map((r) => `<li><span>${esc(labelOf(r.from_entity))}</span>${icon("arrow")}<span>${esc(labelOf(r.to_entity))}</span><span class="rel-label">${esc(r.label || r.type)}${r.label && r.label !== r.type ? ` <span class="mono hint">${esc(r.type)}</span>` : ""}</span><b>${fmt(r.count)}</b></li>`)
     .join("")}</ul></div></div>`;
 }
 
@@ -103,7 +104,7 @@ function radial(entity) {
   });
   const pct = (v, total) => `${((v / total) * 100).toFixed(2)}%`;
   return `<div class="radial" role="group" aria-label="${esc(entity.title)}과 이웃 ${neighbors.length}개"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${points.map((p) => `<line x1="${cx}" y1="${cy}" x2="${p.x}" y2="${p.y}" class="${p.n.direction}"/>`).join("")}</svg><span class="radial-node center ${colorOf(entity.entity)}" style="left:50%;top:50%">${esc(entity.title)}</span>${points
-    .map((p) => `<button type="button" class="radial-node ${colorOf(p.n.entity)}" style="left:${pct(p.x, W)};top:${pct(p.y, H)}" data-action="gr-entity" data-id="${esc(p.n.id)}" title="${esc(`${p.n.direction === "out" ? "→" : "←"} ${p.n.label}: ${p.n.title}`)}">${esc(p.n.title)}</button>`)
+    .map((p) => `<button type="button" class="radial-node ${colorOf(p.n.entity)}" style="left:${pct(p.x, W)};top:${pct(p.y, H)}" data-action="gr-entity" data-id="${esc(p.n.id)}" title="${esc(`${p.n.direction === "out" ? "→" : "←"} ${p.n.label || p.n.type}: ${p.n.title}`)}">${esc(p.n.title)}</button>`)
     .join("")}</div>${entity.neighbors.length > 60 ? `<p class="hint">이웃 ${fmt(entity.neighbors.length)}개 중 60개만 그림에 표시합니다. 전체 목록은 아래에 있습니다.</p>` : ""}`;
 }
 
@@ -122,10 +123,10 @@ function entityBlock() {
   return `<article class="entity-detail" aria-labelledby="entity-title"><header><span class="type-pill ${colorOf(e.entity)}">${esc(e.entity_label || e.entity)} · <span class="mono">${esc(e.entity)}</span></span><h2 id="entity-title" tabindex="-1">${esc(e.title)}</h2><p class="mono hint">${esc(e.id)}</p></header>${e.neighbors.length ? radial(e) : ""}<div class="entity-columns"><section><h3>속성</h3>${props.length ? `<dl class="props"><div><dt>key</dt><dd class="mono">${esc(e.key)}</dd></div>${props.map(([k, v]) => `<div><dt class="mono">${esc(k)}</dt><dd>${esc(typeof v === "number" ? fmt(v) : typeof v === "object" ? JSON.stringify(v) : v)}</dd></div>`).join("")}</dl>` : '<p class="hint">속성이 없습니다.</p>'}</section><section><h3>이웃 <span class="count">${fmt(e.neighbors.length)}</span></h3>${
     groups.size
       ? [...groups.values()]
-          .map((grp) => `<div class="neighbor-group"><h4>${grp.direction === "out" ? `${icon("arrow")} ${esc(grp.label)}` : `<span class="flip">${icon("arrow")}</span> ${esc(grp.label)} (받음)`} <span class="mono hint">${esc(grp.type)}</span></h4><div class="chips">${grp.items.map((n) => `<button type="button" class="chip" data-action="gr-entity" data-id="${esc(n.id)}"><span class="dot ${colorOf(n.entity)}"></span>${esc(n.title)}</button>`).join("")}</div></div>`)
+          .map((grp) => `<div class="neighbor-group"><h4>${grp.direction === "out" ? icon("arrow") : `<span class="flip">${icon("arrow")}</span>`} <span>${esc(grp.label || grp.type)}${grp.direction === "out" ? "" : " (받음)"}</span>${grp.label && grp.label !== grp.type ? ` <span class="mono hint">${esc(grp.type)}</span>` : ""}</h4><div class="chips">${grp.items.map((n) => `<button type="button" class="chip" data-action="gr-entity" data-id="${esc(n.id)}"><span class="dot ${colorOf(n.entity)}"></span>${esc(n.title)}</button>`).join("")}</div></div>`)
           .join("")
       : '<p class="hint">연결된 이웃이 없습니다.</p>'
-  }${e.truncated ? '<p class="hint">이웃이 많아 일부만 표시했습니다.</p>' : ""}</section></div><section class="provenance"><h3>${icon("branch")} 출처</h3><dl class="facts"><div><dt>원본 테이블</dt><dd><button type="button" class="link mono" data-action="ds-open" data-id="${esc(e.source_table)}">${esc(e.source_table)}</button></dd></div><div><dt>만든 실행</dt><dd>${e.run_id ? `<button type="button" class="link mono" data-action="run-detail" data-id="${esc(e.run_id)}">${esc(e.run_id.slice(0, 12))}…</button>` : "—"}</dd></div><div><dt>갱신</dt><dd class="mono">${esc(e.updated_at ? String(e.updated_at).slice(0, 16) : "—")}</dd></div></dl>${button(`${esc(e.entity)} 리니지 보기`, "gr-lineage-of", { icon: "branch", class: "small", data: { target: e.entity } })}</section></article>`;
+  }${e.truncated ? '<p class="hint">이웃이 많아 일부만 표시했습니다.</p>' : ""}</section></div><section class="provenance"><h3>${icon("branch")} 출처</h3><dl class="facts"><div><dt>원본 테이블</dt><dd><button type="button" class="link mono" data-action="ds-open" data-id="${esc(e.source_table)}">${esc(e.source_table)}</button></dd></div><div><dt>만든 실행</dt><dd>${e.run_id ? `<button type="button" class="link mono" data-action="run-detail" data-id="${esc(e.run_id)}">${esc(e.run_id.slice(0, 12))}…</button>` : "—"}</dd></div><div><dt>갱신</dt><dd class="mono">${esc(e.updated_at ? String(e.updated_at).slice(0, 16) : "—")}</dd></div></dl>${button(`${esc(e.entity_label || e.entity)} 리니지 보기`, "gr-lineage-of", { icon: "branch", class: "small", data: { target: e.entity } })}</section></article>`;
 }
 
 function knowledgeTab() {
@@ -198,7 +199,7 @@ function lineageDiagram(data) {
       return `<div class="${cls}" style="${style}">${inner}</div>`;
     })
     .join("");
-  return `<div class="lineage-scroll" tabindex="0" aria-label="리니지 그래프, 가로로 스크롤할 수 있습니다"><div class="lineage-canvas" style="width:${width}px;height:${height}px">${headers}<svg width="${width}" height="${height}" aria-hidden="true">${edges}</svg>${nodes}</div></div>`;
+  return `<div class="lineage-scroll" tabindex="0" aria-label="리니지 그래프. 화면보다 넓으면 줄여서 보여 주고, 더 작은 화면에서는 가로로 스크롤할 수 있습니다"><div class="lineage-sizer"><div class="lineage-canvas" style="width:${width}px;height:${height}px" data-w="${width}" data-h="${height}">${headers}<svg width="${width}" height="${height}" aria-hidden="true">${edges}</svg>${nodes}</div></div></div>`;
 }
 
 function lineageTab() {
@@ -216,6 +217,19 @@ function lineageTab() {
   return `<section class="surface"><div class="section-toolbar"><div><h2>리니지 그래프</h2><p>실행 기록과 확정된 그래프 설정으로 계산한 실제 생성 관계입니다. 추측하지 않습니다.</p></div><label class="inline-field"><span>대상</span><select id="lineage-target">${options.map(([v, l]) => `<option value="${esc(v)}" ${v === (ui.lineageTarget ?? "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label></div>${body}</section>`;
 }
 
+// Scales the lineage canvas down to the container width (not below 60% so labels stay readable; narrower screens scroll).
+function fitLineage() {
+  const scroll = $(".lineage-scroll");
+  const canvas = $(".lineage-canvas");
+  if (!scroll || !canvas) return;
+  const w = Number(canvas.dataset.w);
+  const h = Number(canvas.dataset.h);
+  const scale = Math.max(0.6, Math.min(1, (scroll.clientWidth - 2) / w));
+  canvas.style.transform = scale < 1 ? `scale(${scale})` : "";
+  Object.assign(canvas.parentElement.style, { width: `${Math.ceil(w * scale)}px`, height: `${Math.ceil(h * scale)}px` });
+}
+window.addEventListener("resize", () => store.ui.page === "graph" && fitLineage());
+
 function render() {
   ensureLoaded();
   const tab = store.ui.graphTab ?? "knowledge";
@@ -225,9 +239,15 @@ function render() {
 export default {
   render,
   mount() {
-    if (store.ui.focusEntity) {
+    fitLineage();
+    const title = $("#entity-title");
+    if (store.ui.focusEntity && title) {
       store.ui.focusEntity = false;
-      $("#entity-title")?.focus();
+      // After app render restores focus to the clicked button, move it to the detail heading.
+      queueMicrotask(() => {
+        $(".entity-panel")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+        $("#entity-title")?.focus({ preventScroll: true });
+      });
     }
   },
   actions: {
