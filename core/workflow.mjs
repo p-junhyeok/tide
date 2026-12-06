@@ -83,7 +83,7 @@ function validateNodeConfig(node) {
 
 function checkEntityNames(node, externalEntities) {
   for (const e of node.config.entities ?? [])
-    check(!externalEntities.has(e.name), `${node.label}: 엔티티 이름 '${e.name}'은 다른 워크플로 '${externalEntities.get(e.name)}'의 그래프에서 사용 중입니다. 다른 이름을 쓰세요.`);
+    check(!externalEntities.has(e.name), `${node.label}: 엔티티 이름 '${e.name}'은 다른 워크플로 '${externalEntities.get(e.name)}'의 그래프에서 사용 중입니다. 다른 이름을 쓰세요. 샘플과 겹친다면 샘플 워크플로를 '테이블과 지식 그래프 데이터도 함께 삭제'로 지우세요.`);
 }
 
 // external: Map<datasetId, workflowName> produced by OTHER workflows; externalModels: Map<modelName, datasetId>.
@@ -109,12 +109,12 @@ export function validateWorkflow(workflow, { external = new Map(), externalModel
     const output = outputOf(node);
     if (output) {
       check(!outputs.has(output), `${output} 테이블을 두 작업이 만들고 있습니다. 이름을 바꾸세요.`);
-      check(!external.has(output), `${output} 테이블은 다른 워크플로 '${external.get(output)}'가 만들고 있습니다. 이름을 바꾸세요.`);
+      check(!external.has(output), `${output} 테이블은 다른 워크플로 '${external.get(output)}'가 만들고 있습니다. 이름을 바꾸세요. 샘플과 겹친다면 샘플 워크플로를 '테이블과 지식 그래프 데이터도 함께 삭제'로 지우세요.`);
       outputs.set(output, node.id);
     }
     if (node.type === "model") {
       check(!models.has(node.config.name), `모델 이름 '${node.config.name}'이 중복됩니다.`);
-      check(!externalModels.has(node.config.name), `모델 이름 '${node.config.name}'은 다른 워크플로에서 사용 중입니다.`);
+      check(!externalModels.has(node.config.name), `모델 이름 '${node.config.name}'은 다른 워크플로에서 사용 중입니다. 샘플과 겹친다면 샘플 워크플로를 '테이블과 지식 그래프 데이터도 함께 삭제'로 지우세요.`);
       models.set(node.config.name, output);
     }
     nodes.set(node.id, node);

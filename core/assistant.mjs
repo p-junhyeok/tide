@@ -14,7 +14,9 @@ const AGG = [
 ];
 const position = (question, e) => Math.max(e.label ? question.lastIndexOf(e.label) : -1, question.toLowerCase().lastIndexOf(e.entity.toLowerCase()));
 const won = (value, column) =>
-  /원\)|\(원/.test(column.description ?? "") ? `${Math.round(value).toLocaleString("ko-KR")}원` : Number(value).toLocaleString("ko-KR", { maximumFractionDigits: 2 });
+  /원\)|\(원/.test(column.description ?? "")
+    ? `${Math.round(value).toLocaleString("ko-KR")}원`
+    : `${Number(value).toLocaleString("ko-KR", { maximumFractionDigits: 2 })}${/\(%\)|%/.test(column.description ?? "") ? "%" : ""}`;
 
 const NUMERIC = /INT|DECIMAL|DOUBLE|FLOAT|REAL|NUMERIC/;
 
