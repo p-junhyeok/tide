@@ -167,15 +167,17 @@ test("read-only SQL rejects writes, file and network access, other catalogs and 
 
 test("secrets stay out of state, export and API responses; cross-origin writes are refused", async () => {
   const app = await readyApp();
-  const conn = await call(app, "/api/connections", "POST", { name: "운영 DB", type: "postgres", host: "db.internal", database: "shop", user: "reader", secret: { password: "p@ss'word" } });
+  // Generated per run so the fixture never looks like a committed credential; the quote exercises escaping.
+  const password = `fixture'${crypto.randomUUID().slice(0, 8)}`;
+  const conn = await call(app, "/api/connections", "POST", { name: "운영 DB", type: "postgres", host: "db.internal", database: "shop", user: "reader", secret: { password } });
   assert.equal(conn.status, 201);
   assert.equal(conn.body.hasSecret, true);
   const exported = await call(app, "/api/export");
-  assert.equal(JSON.stringify(exported.body).includes("p@ss"), false);
-  assert.equal(JSON.stringify((await call(app, "/api/state")).body).includes("p@ss"), false);
+  assert.equal(JSON.stringify(exported.body).includes(password), false);
+  assert.equal(JSON.stringify((await call(app, "/api/state")).body).includes(password), false);
   const test = await call(app, `/api/connections/${conn.body.id}/test`, "POST", {});
   assert.equal(test.body.status, "failed");
-  assert.equal(JSON.stringify(test.body).includes("p@ss"), false, "connection errors never echo the password");
+  assert.equal(JSON.stringify(test.body).includes(password), false, "connection errors never echo the password");
   const forged = await call(app, "/api/workflows", "POST", { name: "x" }, { Origin: "https://evil.example" });
   assert.equal(forged.status, 403);
   await app.close();
