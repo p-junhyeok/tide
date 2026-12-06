@@ -233,7 +233,7 @@ export async function loadSource(node, ctx, log) {
     log(`크롤러 '${crawler.name}' v${crawler.version}을 실행합니다.`);
     let result;
     try {
-      result = await runCrawler({ code: crawler.code, params: c.params, timeoutSeconds: c.timeoutSeconds });
+      result = await runCrawler({ code: crawler.code, params: c.params, timeoutSeconds: c.timeoutSeconds, signal: ctx.signal });
     } catch (error) {
       for (const line of error.logs ?? []) log(`[stderr] ${line}`);
       throw error;

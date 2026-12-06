@@ -8,6 +8,7 @@ import { computeNextRun, runDueSchedules } from "../core/scheduler.mjs";
 import { createStore, createSecrets, readJsonFile } from "./store.mjs";
 import { createRunner } from "./runner.mjs";
 import { handleApi, askWith } from "./api.mjs";
+import { trackCrawlerPids } from "../core/crawler.mjs";
 import { handleMcpMessage, allowedMcpOrigin, MCP_VERSIONS } from "./mcp.mjs";
 
 export const VERSION = "0.2.0";
@@ -33,6 +34,10 @@ export async function createApp({ dataDir = null, retryDelayMs, llmFetch, log = 
     }
   }
   state ??= createInitialState();
+  if (dataDir) {
+    const killed = await trackCrawlerPids(path.join(dataDir, "crawler-pids"));
+    if (killed.length) log.warn(`이전 실행에서 남은 크롤러 프로세스 ${killed.length}개를 종료했습니다: ${killed.join(", ")}`);
+  }
   recoverInterruptedRuns(state);
   for (const schedule of state.schedules)
     if (schedule.enabled && !schedule.nextRunAt) schedule.nextRunAt = computeNextRun(schedule);

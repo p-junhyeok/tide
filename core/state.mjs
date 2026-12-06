@@ -162,13 +162,18 @@ export function createInitialState() {
 // Restart recovery: a run still marked running belonged to a process that no longer exists.
 export function recoverInterruptedRuns(state) {
   for (const run of state.runs)
-    if (run.status === "running") {
+    if (["running", "queued"].includes(run.status)) {
       run.status = "failed";
       run.finishedAt = now();
+      run.error = "서버가 재시작되어 실행이 중단되었습니다.";
       for (const n of run.nodes)
         if (["running", "pending"].includes(n.status)) {
           n.status = n.status === "running" ? "failed" : "skipped";
-          if (n.status === "failed") n.error = "서버가 재시작되어 실행이 중단되었습니다.";
+          if (n.status === "failed") {
+            n.error = "서버가 재시작되어 실행이 중단되었습니다.";
+            n.attempts = Math.max(n.attempts ?? 0, 1);
+            n.logs = [...(n.logs ?? []), n.error];
+          } else n.logs = [...(n.logs ?? []), "서버 재시작으로 실행하지 않았습니다."];
         }
     }
   return state;

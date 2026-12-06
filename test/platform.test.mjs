@@ -308,3 +308,80 @@ test("graph entity names must be unique across workflows", async () => {
   assert.match(res.body.error, /엔티티 이름 'Customer'은 다른 워크플로/);
   await app.close();
 });
+
+test("runs can be cancelled; the running crawler is killed and later nodes are skipped", async () => {
+  const app = await testApp();
+  const slow = (await call(app, "/api/crawlers", "POST", { name: "느린 크롤러", code: "import time\ntime.sleep(30)\nprint('[]')" })).body;
+  const wf = (await call(app, "/api/workflows", "POST", { name: "취소" })).body;
+  await saveWorkflow(app, {
+    ...wf,
+    nodes: [
+      node("c", "source", "느린 원천", { kind: "crawler", crawlerId: slow.id, table: "slow", timeoutSeconds: 60 }),
+      node("after", "source", "뒤 원천", { kind: "sample", sample: "customers", table: "after_cancel" }),
+    ],
+    edges: [{ source: "c", target: "after" }],
+  });
+  const started = await call(app, `/api/workflows/${wf.id}/run`, "POST", {});
+  await new Promise((r) => setTimeout(r, 500));
+  const begin = Date.now();
+  const cancel = await call(app, `/api/runs/${started.body.runId}/cancel`, "POST", {});
+  assert.equal(cancel.status, 202, JSON.stringify((await call(app, `/api/runs/${started.body.runId}`)).body));
+  await app.runner.idle();
+  assert.ok(Date.now() - begin < 5000, "cancel stops the crawler promptly");
+  const run = (await call(app, `/api/runs/${started.body.runId}`)).body;
+  assert.equal(run.status, "cancelled");
+  assert.equal(statusOf(run, "after").status, "skipped");
+  assert.equal((await call(app, `/api/runs/${started.body.runId}/cancel`, "POST", {})).status, 409);
+  await app.close();
+});
+
+test("sources may depend on other sources; delete with dropData removes tables and graph rows", async () => {
+  const app = await testApp();
+  await runWorkflow(app);
+  const wf = (await call(app, "/api/workflows", "POST", { name: "순서" })).body;
+  const saved = await saveWorkflow(app, {
+    ...wf,
+    nodes: [node("a", "source", "A", { kind: "sample", sample: "customers", table: "first_src" }), node("b", "source", "B", { kind: "sample", sample: "orders", table: "second_src" })],
+    edges: [{ source: "a", target: "b" }],
+  });
+  assert.equal(saved.status, 200);
+  const { run } = await runWorkflow(app, wf.id);
+  assert.deepEqual(run.nodes.map((n) => n.nodeId), ["a", "b"]);
+  const removed = await call(app, "/api/workflows/wf-commerce?dropData=true", "DELETE");
+  assert.ok(removed.body.droppedDatasets.includes("mart.product_latest"));
+  assert.equal((await call(app, "/api/graph/stats")).body.nodeCount, 0);
+  assert.equal(app.store.read().datasets.some((d) => d.id === "mart.product_latest"), false);
+  const reuse = await saveWorkflow(app, { ...wf, nodes: [node("c", "source", "C", { kind: "sample", sample: "customers", table: "customers" })], edges: [] });
+  assert.equal(reuse.status, 200, "sample table names become available");
+  await app.close();
+});
+
+test("preview errors are Korean without wrapper SQL; trailing semicolons are accepted; suggest rejects unknown keys", async () => {
+  const app = await testApp();
+  await runWorkflow(app);
+  const wf = app.store.read().workflows[0];
+  const ok = await call(app, `/api/workflows/${wf.id}/preview`, "POST", { nodeId: "mart-products", sql: "select * from {{ ref('stg_product_prices') }};" });
+  assert.equal(ok.status, 200);
+  const typo = await call(app, `/api/workflows/${wf.id}/preview`, "POST", { nodeId: "mart-products", sql: "select skuu from {{ ref('stg_product_prices') }}" });
+  assert.match(typo.body.error, /컬럼 "skuu"을\(를\) 찾을 수 없습니다/);
+  assert.doesNotMatch(typo.body.error, /tide_query/);
+  assert.equal((await call(app, "/api/graph/suggest", "POST", { workflowId: "x" })).status, 400);
+  await app.close();
+});
+
+test("orphaned crawler processes from a crashed server are killed on start", async () => {
+  const { spawn } = await import("node:child_process");
+  const { trackCrawlerPids } = await import("../core/crawler.mjs");
+  const dir = await mkdtemp(path.join(tmpdir(), "tide-orphan-"));
+  await writeFile(path.join(dir, "main.py"), "import time\ntime.sleep(60)\n");
+  const child = spawn("python3", ["main.py"], { cwd: dir, detached: true, stdio: "ignore" });
+  await new Promise((r) => setTimeout(r, 300));
+  const pids = path.join(dir, "pids");
+  await (await import("node:fs/promises")).mkdir(pids);
+  await writeFile(path.join(pids, String(child.pid)), dir);
+  await writeFile(path.join(pids, "999999"), dir);
+  const exited = new Promise((resolve) => child.on("exit", resolve));
+  assert.deepEqual(await trackCrawlerPids(pids), [child.pid]);
+  await exited;
+  await rm(dir, { recursive: true, force: true });
+});

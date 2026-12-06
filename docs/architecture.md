@@ -68,8 +68,11 @@ flowchart TB
 실행 요청은 `202`와 실행 ID를 바로 반환하고, 실행은 서버의 직렬 큐에서 하나씩 처리됩니다. 노드마다 상태(`pending → running → succeeded/failed/skipped`), 시도 횟수, 로그, 처리 건수, 테스트 결과를 저장하므로 UI는 `GET /api/runs/:id`로 진행 상황을 봅니다. `?wait=true`는 끝날 때까지 기다립니다. 같은 워크플로를 실행 중에 다시 요청하면 `409`입니다.
 
 - **재시도**: 노드의 `retries`(0~3)만큼 2초 간격으로 다시 시도합니다. 데이터 테스트 실패는 재시도하지 않습니다.
-- **실패 격리**: 실패한 노드의 하위 노드만 `skipped`가 되고, 독립 분기는 계속 실행합니다.
+- **실패 격리**: 실패한 노드의 하위 노드만 `skipped`가 되고, 독립 분기는 계속 실행합니다. `run.error`에 첫 실패 노드와 원인을 기록합니다.
+- **취소**: `POST /api/runs/:id/cancel`은 실행 중인 크롤러의 프로세스 그룹을 종료하고 남은 노드를 `skipped`로 표시하며 실행 상태를 `cancelled`로 둡니다.
+- **원천 순서**: 원천 노드 사이의 연결은 데이터 전달 없이 실행 순서만 정합니다.
 - **모델 테이블 교체**: 테이블 모델은 `<계층>.__tide_<이름>`에 먼저 만들고 테스트를 통과하면 한 트랜잭션에서 기존 테이블과 교체합니다. 테스트가 실패하면 기존 테이블을 유지합니다. 뷰 모델은 바로 만들고 테스트합니다.
+- **크롤러 정리**: 크롤러 프로세스 그룹 ID를 `.data/crawler-pids/`에 기록하고, 서버가 비정상 종료된 뒤 다시 시작할 때 아직 남은 크롤러(`main.py`)를 종료합니다.
 - **재시작 복구**: 서버가 실행 중에 중단되면 다음 시작 때 해당 실행을 `failed`로 표시합니다. 처리 중이던 노드는 `failed`, 대기 중이던 노드는 `skipped`가 됩니다.
 
 실행 기록은 최근 1,000개를 보관하며, 실행 당시 워크플로 복사본(`workflowSnapshot`)을 포함합니다.
@@ -95,11 +98,12 @@ JSON 요청은 `Content-Type: application/json`을 사용하고, 오류는 `{ "e
 | `GET /api/state` | 워크플로, 실행, 데이터셋, 연결(`hasSecret`), 스케줄, 업로드, 크롤러, 설정, `capabilities` |
 | `POST /api/workflows` | `{name}` 빈 워크플로, `{template: "commerce"}` 샘플 |
 | `PUT /api/workflows/:id` | 검증 후 저장 |
-| `DELETE /api/workflows/:id` | 삭제(스케줄이 있으면 거부, 데이터는 유지) |
+| `DELETE /api/workflows/:id` | 삭제(스케줄이 있으면 거부). `?dropData=true`면 테이블·그래프 데이터도 삭제 |
 | `POST /api/workflows/:id/run` | `202 {runId}`, `?wait=true`면 `{run, datasets}` |
 | `POST /api/workflows/:id/preview` | `{nodeId, sql?, nodes?, edges?}` → 모델 SQL 50행 미리보기 |
 | `GET /api/node-template/:type` | 새 노드 기본값 |
 | `GET /api/runs/:id` | 실행 상세 |
+| `POST /api/runs/:id/cancel` | 대기·실행 중인 실행 취소(`202`), 끝난 실행은 `409` |
 | `POST /api/schedules`, `PUT/DELETE /api/schedules/:id` | 예약 관리 |
 | `POST /api/schedules/:id/toggle` · `/run-now` | 일시정지·재개, 즉시 실행(`?wait=true`) |
 | `GET /api/datasets/:id/preview` · `/csv` | 미리보기, CSV 다운로드 |

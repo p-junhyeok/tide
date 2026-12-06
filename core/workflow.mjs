@@ -1,6 +1,6 @@
 import { SOURCE_KINDS, loadSource, describeOrigin } from "./connectors.mjs";
 import { SAMPLES } from "./samples.mjs";
-import { IDENT, tableRef } from "./warehouse.mjs";
+import { IDENT, tableRef, friendlySqlError } from "./warehouse.mjs";
 import { buildGraph, validateGraphConfig } from "./graph.mjs";
 
 export const NODE_TYPES = ["source", "model", "graph"];
@@ -148,7 +148,6 @@ export function validateWorkflow(workflow, { external = new Map(), externalModel
     return acc;
   };
   for (const node of order) {
-    if (node.type === "source") check(!parents.get(node.id).length, `${node.label}: 원천 작업 앞에는 다른 작업을 연결할 수 없습니다.`);
     const up = ancestors(node.id);
     const reachable = (datasetId) => (outputs.has(datasetId) && up.has(outputs.get(datasetId))) || external.has(datasetId);
     if (node.type === "model") {
@@ -224,8 +223,14 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
   const skipped = new Set();
   const resolve = resolverFor(models, ctx.externalModels ?? new Map());
   await onProgress(run);
+  const cancelled = () => ctx.signal?.aborted;
   for (const node of order) {
     const entry = run.nodes.find((item) => item.nodeId === node.id);
+    if (cancelled()) {
+      entry.status = "skipped";
+      entry.logs.push("사용자가 실행을 취소해 실행하지 않았습니다.");
+      continue;
+    }
     if (skipped.has(node.id)) {
       entry.status = "skipped";
       entry.logs.push(`앞 단계 작업(${run.nodes.filter((n) => n.status === "failed").map((n) => n.label).join(", ")})이 실패해 실행하지 않았습니다.`);
@@ -242,6 +247,12 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
       if (attempt > 1) {
         log(`재시도 ${attempt - 1}/${maxAttempts - 1}회를 2초 뒤 시작합니다.`);
         await sleep(ctx.retryDelayMs ?? 2000);
+        if (cancelled()) {
+          entry.status = "failed";
+          entry.error = "사용자가 실행을 취소했습니다.";
+          log(entry.error);
+          break;
+        }
       }
       try {
         if (node.type === "source") {
@@ -257,7 +268,12 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
           // Tables are written to a staging name, tested, then swapped in, so a failing
           // test never replaces the last good table (write-audit-publish).
           const staged = asView ? id : `${node.config.layer}.__tide_${node.config.name}`;
-          const built = await ctx.warehouse.materialize(staged, sql, asView ? "view" : "table");
+          let built;
+          try {
+            built = await ctx.warehouse.materialize(staged, sql, asView ? "view" : "table");
+          } catch (error) {
+            throw Object.assign(new Error(friendlySqlError(error)), { noRetry: true });
+          }
           log(`${id} ${asView ? "뷰를" : "테이블을"} 만들었습니다. (${built.rowCount.toLocaleString()}건)`);
           const tests = await ctx.warehouse.runTests(staged, node.config.tests);
           for (const t of tests) log(`테스트 ${t.test}: ${t.status === "passed" ? "통과" : `실패 ${t.failures}건`}`);
@@ -290,7 +306,9 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
         break;
       } catch (error) {
         log(error.message);
-        if (attempt === maxAttempts || error.noRetry) {
+        // Retrying bad credentials only burns attempts and can lock the account.
+        const permanent = error.noRetry || error.kind === "cancelled" || /password authentication failed|Access denied|HTTP 401|HTTP 403|인증/i.test(error.message);
+        if (attempt === maxAttempts || permanent) {
           entry.status = "failed";
           entry.error = error.message;
           for (const id of descendants(children, node.id)) skipped.add(id);
@@ -301,7 +319,9 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
     entry.finishedAt = now();
     await onProgress(run);
   }
-  run.status = run.nodes.some((n) => n.status === "failed") ? "failed" : "succeeded";
+  run.status = cancelled() ? "cancelled" : run.nodes.some((n) => n.status === "failed") ? "failed" : "succeeded";
+  const firstFailure = run.nodes.find((n) => n.status === "failed");
+  run.error = cancelled() ? "사용자가 실행을 취소했습니다." : firstFailure ? `${firstFailure.label}: ${firstFailure.error}` : null;
   run.finishedAt = now();
   run.durationMs = Math.max(1, Math.round(performance.now() - start));
   run.summary = {

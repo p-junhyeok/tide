@@ -7,8 +7,9 @@ export class ConflictError extends Error {}
 export function createRunner(app) {
   let chain = Promise.resolve();
   const active = new Map();
+  const controllers = new Map();
 
-  async function context(state, workflowId) {
+  async function context(state, workflowId, runId) {
     return {
       warehouse: app.warehouse,
       connections: state.connections,
@@ -16,6 +17,7 @@ export function createRunner(app) {
       uploads: state.uploads,
       uploadsDir: app.uploadsDir,
       secrets: await app.secrets.read(),
+      signal: controllers.get(runId)?.signal,
       retryDelayMs: app.retryDelayMs,
       ...workspaceIndex(state, workflowId),
     };
@@ -33,7 +35,7 @@ export function createRunner(app) {
       });
     try {
       if (!workflow) throw new Error("실행할 워크플로를 찾을 수 없습니다.");
-      const { run, datasets } = await executeWorkflow(workflow, await context(state, workflowId), {
+      const { run, datasets } = await executeWorkflow(workflow, await context(state, workflowId, runId), {
         runId,
         trigger: metadata.trigger,
         onProgress: writeRun,
@@ -65,6 +67,13 @@ export function createRunner(app) {
 
   return {
     isActive: (workflowId) => active.has(workflowId),
+    // Cooperative cancel: queued runs never start; running runs stop before the next node and kill crawlers.
+    cancel(runId) {
+      const controller = controllers.get(runId);
+      if (!controller) return false;
+      controller.abort();
+      return true;
+    },
     // Resolves immediately with the queued run id; `done` settles when the run finished.
     async start(workflowId, metadata = { trigger: "manual" }) {
       const state = app.store.read();
@@ -75,6 +84,7 @@ export function createRunner(app) {
       if (active.has(workflowId)) throw new ConflictError("이 워크플로는 이미 실행 중입니다. 끝난 뒤 다시 실행하세요.");
       const runId = `run-${crypto.randomUUID()}`;
       active.set(workflowId, runId);
+      controllers.set(runId, new AbortController());
       await app.store.update((draft) => {
         draft.runs.unshift({
           id: runId,
@@ -90,7 +100,12 @@ export function createRunner(app) {
         });
         draft.runs = draft.runs.slice(0, 1000);
       });
-      const done = chain.then(() => execute(workflowId, runId, metadata)).finally(() => active.delete(workflowId));
+      const done = chain
+        .then(() => execute(workflowId, runId, metadata))
+        .finally(() => {
+          active.delete(workflowId);
+          controllers.delete(runId);
+        });
       chain = done.catch(() => {});
       return { runId, done };
     },

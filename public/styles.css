@@ -3863,3 +3863,6 @@ button.lin-node:hover {
 .select-wrap select {
   width: auto;
 }
+
+.check-row { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 14px; color: var(--ink, #182b35); }
+.check-row input { margin-top: 3px; }

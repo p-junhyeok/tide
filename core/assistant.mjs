@@ -18,46 +18,97 @@ const won = (value, column) =>
 
 const NUMERIC = /INT|DECIMAL|DOUBLE|FLOAT|REAL|NUMERIC/;
 
-function findColumn(state, question, { numeric = false } = {}) {
-  let best;
+// All columns whose name or synonym appears in the question, best (longest, mart-first) matches only.
+function matchColumns(state, question, { numeric = false } = {}) {
+  const matches = [];
   for (const d of state.datasets.filter((x) => ["mart", "staging"].includes(x.layer)))
     for (const column of d.columns ?? [])
       if (!numeric || NUMERIC.test(column.type))
-      for (const word of [column.name, ...(column.synonyms ?? [])]) {
-        if (!word || !question.includes(word)) continue;
-        const score = word.length + (d.layer === "mart" ? 10 : 0);
-        if (!best || score > best.score) best = { dataset: d, column, score };
-      }
-  return best;
+        for (const word of [column.name, ...(column.synonyms ?? [])]) {
+          if (!word || !question.includes(word)) continue;
+          matches.push({ dataset: d, column, score: word.length + (d.layer === "mart" ? 10 : 0) });
+        }
+  const top = Math.max(...matches.map((m) => m.score));
+  return matches.filter((m) => m.score === top);
 }
+
+function findColumn(state, question, options) {
+  return matchColumns(state, question, options)[0];
+}
+
+// Confirmed graph entities by name → {model, key, label}, so counts use distinct keys.
+function entityDefs(state) {
+  const defs = new Map();
+  for (const workflow of state.workflows)
+    for (const node of workflow.nodes.filter((n) => n.type === "graph"))
+      for (const e of node.config.entities ?? []) defs.set(e.name, e);
+  return defs;
+}
+
+async function categoricalValues(ctx, dataset, cache) {
+  if (cache.has(dataset.id)) return cache.get(dataset.id);
+  const values = [];
+  for (const column of (dataset.columns ?? []).filter((c) => /VARCHAR/.test(c.type) && !c.name.startsWith("_tide_"))) {
+    const { rows } = await ctx.warehouse.query(`SELECT DISTINCT CAST(${quoteIdent(column.name)} AS VARCHAR) AS v FROM ${tableRef(dataset.id)} LIMIT 51`);
+    if (rows.length <= 50) for (const { v } of rows) if (v && v.length >= 2) values.push({ column: column.name, value: v });
+  }
+  cache.set(dataset.id, values);
+  return values;
+}
+
+const unanswered = (answer, datasets = []) => ({ answer, datasets, unanswered: true });
 
 async function aggregate(question, ctx) {
   const state = ctx.getState();
   const agg = AGG.find((a) => a.re.test(question));
-  const target = findColumn(state, question, { numeric: agg?.op !== "count" });
-  if (!agg || (!target && agg.op !== "count")) return null;
-  const dataset = target?.dataset ?? state.datasets.find((d) => d.layer === "mart");
+  if (!agg) return null;
+  const stats = await graphStats(ctx.warehouse);
+  const mentioned = stats.entities.filter((e) => position(question, e) >= 0).sort((a, b) => position(question, b) - position(question, a));
+  const defs = entityDefs(state);
+  let target;
+  let dataset;
+  let countEntity;
+  if (agg.op === "count" && !/별|분포/.test(question) && mentioned.length && defs.has(mentioned[0].entity)) {
+    countEntity = defs.get(mentioned[0].entity);
+    dataset = state.datasets.find((d) => d.id === countEntity.model);
+  } else {
+    const candidates = matchColumns(state, question, { numeric: agg.op !== "count" });
+    const datasetsHit = [...new Set(candidates.map((c) => c.dataset.id))];
+    if (datasetsHit.length > 1)
+      return unanswered(`질문의 단어가 여러 데이터셋의 컬럼과 일치해 어느 것을 계산할지 정할 수 없습니다: ${candidates.map((c) => `${c.dataset.id}.${c.column.name}`).join(", ")}. 컬럼 동의어를 하나의 데이터셋에만 두거나 테이블 이름을 함께 적어 주세요.`);
+    target = candidates[0];
+    if (!target && agg.op !== "count") return null;
+    const marts = state.datasets.filter((d) => d.layer === "mart");
+    dataset = target?.dataset ?? (marts.length === 1 ? marts[0] : null);
+    if (!dataset) return unanswered(`어느 데이터를 셀지 알 수 없습니다. 엔티티 이름(예: ${stats.entities.slice(0, 3).map((e) => e.label || e.entity).join(", ") || "고객"})이나 컬럼 이름을 함께 적어 주세요.`);
+  }
   if (!dataset) return null;
   // Rule mode only aggregates within one table; questions spanning entities from other tables are left
   // unanswered rather than answered from the wrong table.
-  const stats = await graphStats(ctx.warehouse);
-  if (stats.entities.some((e) => position(question, e) >= 0 && e.source_table !== dataset.id)) return null;
+  if (mentioned.some((e) => e.source_table !== dataset.id)) return null;
+  const cache = new Map();
+  const filters = (await categoricalValues(ctx, dataset, cache)).filter((f) => question.includes(f.value));
+  for (const other of state.datasets.filter((d) => d.id !== dataset.id && ["mart", "staging"].includes(d.layer))) {
+    const foreign = (await categoricalValues(ctx, other, cache)).find((f) => question.includes(f.value) && !filters.some((x) => x.value === f.value));
+    if (foreign)
+      return unanswered(`'${foreign.value}' 조건은 ${other.id}.${foreign.column}에만 있어 ${dataset.id} 집계에 적용할 수 없습니다. 조건을 빼고 묻거나, 두 테이블을 합친 마트 모델을 만들거나 LLM을 연결하세요.`, [dataset.id, other.id]);
+  }
   const table = tableRef(dataset.id);
   const groupWord = /(\S+?)\s*별/.exec(question)?.[1] ?? (/분포/.test(question) ? /(\S+?)\s*분포/.exec(question)?.[1] : undefined);
   const groupColumn = groupWord && dataset.columns.find((c) => !c.name.startsWith("_tide_") && [c.name, ...(c.synonyms ?? [])].some((w) => w === groupWord || groupWord.endsWith(w)));
   if (groupWord && !groupColumn) return null;
-  const filters = [];
-  for (const column of dataset.columns.filter((c) => /VARCHAR/.test(c.type) && !c.name.startsWith("_tide_"))) {
-    const { rows } = await ctx.warehouse.query(`SELECT DISTINCT CAST(${quoteIdent(column.name)} AS VARCHAR) AS v FROM ${table} LIMIT 51`);
-    if (rows.length > 50) continue;
-    for (const { v } of rows) if (v && v.length >= 2 && question.includes(v)) filters.push({ column: column.name, value: v });
-  }
   const where = filters.length ? `WHERE ${filters.map((f) => `CAST(${quoteIdent(f.column)} AS VARCHAR) = ${quoteLiteral(f.value)}`).join(" AND ")}` : "";
   const scope = filters.length ? `${filters.map((f) => f.value).join(", ")} 기준 ` : "";
   const label = target ? (target.column.synonyms?.[0] ?? target.column.name) : "";
   const titleColumn = dataset.columns.find((c) => /^(name|title|.+_name)$/.test(c.name))?.name;
   let sql;
   let answer;
+  if (countEntity) {
+    sql = `SELECT count(DISTINCT ${quoteIdent(countEntity.key)}) AS value FROM ${table} ${where}`;
+    const { rows } = await ctx.warehouse.query(sql);
+    answer = `${scope}${countEntity.label || countEntity.name}(${countEntity.name})은 ${Number(rows[0].value).toLocaleString("ko-KR")}개입니다.`;
+    return { answer, rows, datasets: [dataset.id], sql };
+  }
   if (groupColumn) {
     const g = quoteIdent(groupColumn.name);
     const expr = agg.op === "count" ? "count(*)" : `${agg.op}(${quoteIdent(target.column.name)})`;
@@ -145,12 +196,11 @@ async function explore(question, ctx) {
     const wanted = mentionedTypes.find((t) => t.entity !== entity.entity);
     if (wanted) {
       const reach = await pathTo(ctx.warehouse, entity.id, wanted.entity);
-      parts.push(
-        reach.length
-          ? `${entity.title}(${entity.entity_label})과 연결된 ${wanted.label || wanted.entity} ${reach.length}개: ${reach.map((r) => r.title).join(", ")} (관계: ${reach[0].path})`
-          : `${entity.title}(${entity.entity_label})과 2단계 안에 연결된 ${wanted.label || wanted.entity}이 없습니다.`,
-      );
-      continue;
+      if (reach.length) {
+        parts.push(`${entity.title}(${entity.entity_label})과 연결된 ${wanted.label || wanted.entity} ${reach.length}개: ${reach.map((r) => r.title).join(", ")} (관계: ${reach[0].path})`);
+        continue;
+      }
+      parts.push(`${entity.title}(${entity.entity_label})과 2단계 안에 연결된 ${wanted.label || wanted.entity}이 없어 직접 연결된 정보를 보여 드립니다.`);
     }
     const props = Object.entries(entity.properties ?? {}).map(([k, v]) => `${k} ${v}`).join(", ");
     const grouped = new Map();

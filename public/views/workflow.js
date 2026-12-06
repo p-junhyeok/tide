@@ -68,7 +68,7 @@ function quickstart() {
 
 function runPanel(wf, run) {
   if (!run) return "";
-  return `<section class="surface run-panel" aria-labelledby="run-panel-title" aria-live="polite"><div class="section-toolbar"><div><h2 id="run-panel-title">${isActive(run) ? '<span class="pulse"></span>실행 진행 상황' : "최근 실행 결과"}</h2>${runSummaryHtml(run)}</div><div class="row-actions">${button("전체 로그", "run-detail", { icon: "terminal", class: "small", data: { id: run.id } })}</div></div>${runNodesHtml(run, { compact: true })}</section>`;
+  return `<section class="surface run-panel" aria-labelledby="run-panel-title" aria-live="polite"><div class="section-toolbar"><div><h2 id="run-panel-title">${isActive(run) ? '<span class="pulse"></span>실행 진행 상황' : "최근 실행 결과"}</h2>${runSummaryHtml(run)}</div><div class="row-actions">${isActive(run) ? button("실행 취소", "run-cancel", { icon: "x", class: "small", data: { id: run.id } }) : ""}${button("전체 로그", "run-detail", { icon: "terminal", class: "small", data: { id: run.id } })}</div></div>${runNodesHtml(run, { compact: true })}</section>`;
 }
 
 function render() {
@@ -326,14 +326,15 @@ export default {
     },
     "wf-delete": async () => {
       const wf = saved();
-      if (!(await confirmDialog("워크플로 삭제", `'${esc(wf.name)}'를 삭제합니다. 이미 만들어진 데이터셋과 실행 기록은 남습니다. 이 워크플로를 쓰는 스케줄이 있으면 먼저 지워야 합니다.`, "삭제"))) return;
+      if (!(await confirmDialog("워크플로 삭제", `'${esc(wf.name)}'를 삭제합니다. 실행 기록은 남습니다. 이 워크플로를 쓰는 스케줄이 있으면 먼저 지워야 합니다.<label class="check-row"><input type="checkbox" id="wf-delete-data"> 이 워크플로가 만든 테이블과 지식 그래프 데이터도 함께 삭제 (되돌릴 수 없음)</label>`, "삭제"))) return;
+      const dropData = Boolean(document.querySelector("#wf-delete-data")?.checked);
       try {
-        await api(`/workflows/${encodeURIComponent(wf.id)}`, { method: "DELETE" });
+        await api(`/workflows/${encodeURIComponent(wf.id)}${dropData ? "?dropData=true" : ""}`, { method: "DELETE" });
         drafts.delete(wf.id);
         await refreshState();
         store.ui.workflowId = store.state.workflows[0]?.id;
         rerender();
-        toast("워크플로를 삭제했습니다. 데이터셋은 그대로 남아 있습니다.");
+        toast(dropData ? "워크플로와 데이터를 삭제했습니다." : "워크플로를 삭제했습니다. 데이터셋은 그대로 남아 있습니다.");
       } catch (error) {
         toast(error.message, true);
       }

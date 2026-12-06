@@ -104,6 +104,7 @@ const STATUS = {
   skipped: ["건너뜀", "chevron"],
   running: ["실행 중", "clock"],
   queued: ["대기 중", "clock"],
+  cancelled: ["취소됨", "x"],
   pending: ["대기", "clock"],
   connected: ["연결 확인됨", "check"],
   configured: ["설정됨 · 미확인", "info"],

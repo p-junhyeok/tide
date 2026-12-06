@@ -23,6 +23,9 @@ services:
       - tide-data:/app/.data
     restart: unless-stopped
     init: true
+    # Caps runaway crawlers (fork bombs, memory leaks). Raise if your crawlers need more.
+    pids_limit: 512
+    mem_limit: ${TIDE_MEMORY_LIMIT:-4g}
     stop_grace_period: 20s
     security_opt:
       - no-new-privileges:true

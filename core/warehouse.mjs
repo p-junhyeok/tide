@@ -12,6 +12,20 @@ const DENIED_FUNCTIONS = /^(getenv|read_|glob|parquet_|sniff_csv|query$|query_ta
 export const quoteIdent = (name) => `"${String(name).replaceAll('"', '""')}"`;
 export const quoteLiteral = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
+// DuckDB errors are English and may echo Tide's wrapper SQL; keep the useful part, in Korean.
+export function friendlySqlError(error) {
+  const raw = String(error?.message ?? error);
+  const first = raw.split("\n")[0].replace(/\s*\(?SELECT \* FROM \(.*$/s, "").trim();
+  let m;
+  if ((m = /Referenced column "([^"]+)" not found[^!]*!(?:.*Candidate bindings: (.*))?/s.exec(raw)))
+    return `컬럼 "${m[1]}"을(를) 찾을 수 없습니다.${m[2] ? ` 비슷한 컬럼: ${m[2].split("\n")[0].trim()}` : ""}`;
+  if ((m = /Table with name ([^\s!]+) does not exist/.exec(raw))) return `테이블 ${m[1]}이(가) 없습니다. 앞 단계 작업을 먼저 실행했는지 확인하세요.`;
+  if ((m = /syntax error at or near "?([^"\n]*)"?/.exec(raw))) return `SQL 문법 오류: "${m[1]}" 근처를 확인하세요.`;
+  if ((m = /Could not convert string '([^']*)' to (\w+)/.exec(raw))) return `값 '${m[1]}'을(를) ${m[2]} 형식으로 바꿀 수 없습니다. try_cast(...)를 사용해 보세요.`;
+  if (/must appear in the GROUP BY clause/.test(raw)) return `GROUP BY에 없는 컬럼을 집계 없이 선택했습니다. (${first})`;
+  return first;
+}
+
 export function assertIdent(name, what = "이름") {
   if (typeof name !== "string" || !IDENT.test(name))
     throw new Error(
@@ -310,7 +324,7 @@ export async function openWarehouse(file = ":memory:") {
         return { ...result, tables };
       } catch (error) {
         if (timedOut) throw new Error(`질의가 ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않아 중단했습니다. 조건을 좁히거나 집계를 줄이세요.`);
-        throw error;
+        throw new Error(friendlySqlError(error));
       } finally {
         clearTimeout(timer);
       }

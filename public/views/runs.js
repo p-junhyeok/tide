@@ -108,7 +108,7 @@ export function showRun(id, { keepScroll = false } = {}) {
   const d = $("#dialog");
   const scroll = d.scrollTop;
   modal(
-    `${dialogHead("실행 상세", `${esc(run.workflowName)} · <span class="mono">${esc(run.id)}</span>`)}${runSummaryHtml(run)}${run.scheduledFor ? `<p class="muted">예약 기준 시각 ${date(run.scheduledFor)}</p>` : ""}${isActive(run) ? `<p class="live-note" role="status"><span class="pulse"></span>실행 중입니다. 1초마다 실제 상태를 가져옵니다.</p>` : ""}${runNodesHtml(run)}<div class="dialog-footer">${button("워크플로 열기", "run-open-workflow", { icon: "workflow", data: { id: run.workflowId } })}${button("다시 실행", "run-rerun", { primary: true, icon: "play", disabled: isActive(latestRun(run.workflowId)), data: { id: run.workflowId } })}</div>`,
+    `${dialogHead("실행 상세", `${esc(run.workflowName)} · <span class="mono">${esc(run.id)}</span>`)}${runSummaryHtml(run)}${run.scheduledFor ? `<p class="muted">예약 기준 시각 ${date(run.scheduledFor)}</p>` : ""}${isActive(run) ? `<p class="live-note" role="status"><span class="pulse"></span>실행 중입니다. 1초마다 실제 상태를 가져옵니다.</p>` : ""}${run.error && !isActive(run) ? `<div class="callout error" role="alert">${icon("alert")}<p>${esc(run.error)}</p></div>` : ""}${runNodesHtml(run)}<div class="dialog-footer">${isActive(run) ? button("실행 취소", "run-cancel", { icon: "x", data: { id: run.id } }) : ""}${button("워크플로 열기", "run-open-workflow", { icon: "workflow", data: { id: run.workflowId } })}${button("다시 실행", "run-rerun", { primary: true, icon: "play", disabled: isActive(latestRun(run.workflowId)), data: { id: run.workflowId } })}</div>`,
     { drawer: true, wide: true, focus: !keepScroll },
   );
   d.dataset.runId = id;
@@ -143,6 +143,16 @@ export default {
   render,
   actions: {
     "run-detail": (el) => showRun(el.dataset.id),
+    "run-cancel": async (el) => {
+      el.disabled = true;
+      try {
+        await api(`/runs/${encodeURIComponent(el.dataset.id)}/cancel`, { method: "POST" });
+        toast("실행을 취소하는 중입니다. 진행 중인 작업을 멈추고 나머지는 건너뜁니다.");
+      } catch (error) {
+        el.disabled = false;
+        toast(error.message, true);
+      }
+    },
     "run-open-workflow": (el) => {
       store.ui.workflowId = el.dataset.id;
       $("#dialog").close();

@@ -212,16 +212,27 @@ route("PUT", /^\/api\/workflows\/([^/]+)$/, async ({ app, request, match }) => {
   return json(workflow);
 });
 
-route("DELETE", /^\/api\/workflows\/([^/]+)$/, async ({ app, match }) => {
+// ?dropData=true also drops the workflow's tables, graph rows and dataset metadata.
+route("DELETE", /^\/api\/workflows\/([^/]+)$/, async ({ app, match, url }) => {
   if (app.runner.isActive(match[1])) throw new HttpError(409, "실행 중인 워크플로는 삭제할 수 없습니다.");
   const state = app.store.read();
   const workflow = state.workflows.find((w) => w.id === match[1]);
   if (!workflow) throw notFound("워크플로");
   if (state.schedules.some((s) => s.workflowId === match[1])) throw new Error("이 워크플로를 실행하는 스케줄을 먼저 삭제하세요.");
+  const tables = workflow.nodes.map(outputOf).filter(Boolean);
+  const dropData = url.searchParams.get("dropData") === "true";
+  if (dropData) {
+    for (const id of tables) await app.warehouse.drop(id);
+    if (await app.warehouse.tableInfo("graph.nodes")) {
+      await app.warehouse.run("DELETE FROM graph.edges WHERE workflow_id = ?", [workflow.id]);
+      await app.warehouse.run("DELETE FROM graph.nodes WHERE workflow_id = ?", [workflow.id]);
+    }
+  }
   await app.store.update((draft) => {
     draft.workflows = draft.workflows.filter((w) => w.id !== match[1]);
+    if (dropData) draft.datasets = draft.datasets.filter((d) => !tables.includes(d.id));
   });
-  return json({ deleted: true, keptDatasets: workflow.nodes.map(outputOf).filter(Boolean) });
+  return json({ deleted: true, droppedDatasets: dropData ? tables : [], keptDatasets: dropData ? [] : tables });
 });
 
 route("POST", /^\/api\/workflows\/([^/]+)\/run$/, async ({ app, match, url }) => {
@@ -253,6 +264,13 @@ route("POST", /^\/api\/workflows\/([^/]+)\/preview$/, async ({ app, request, mat
       throw new Error(`참조한 테이블이 아직 없습니다. 앞 단계 작업을 먼저 실행하세요. (${error.message.split("\n")[0]})`);
     throw error;
   }
+});
+
+route("POST", /^\/api\/runs\/([^/]+)\/cancel$/, async ({ app, match }) => {
+  const run = app.store.read().runs.find((r) => r.id === match[1]);
+  if (!run) throw notFound("실행 기록");
+  if (!app.runner.cancel(run.id)) throw new HttpError(409, "이미 끝난 실행은 취소할 수 없습니다.");
+  return json({ cancelling: true, runId: run.id }, 202);
 });
 
 route("GET", /^\/api\/runs\/([^/]+)$/, async ({ app, match }) => {
@@ -540,8 +558,10 @@ route("POST", /^\/api\/crawlers\/(?:([^/]+)\/)?test-run$/, async ({ app, request
       sample = result.records.slice(0, 20);
       rowCount = result.records.length;
     } else {
-      sample = [{ file: path.basename(result.file), format: result.format }];
-      rowCount = null;
+      const reader = { csv: "read_csv_auto", json: "read_json_auto", jsonl: "read_json_auto", parquet: "read_parquet" }[result.format];
+      const from = `${reader}('${result.file.replaceAll("'", "''")}')`;
+      sample = (await app.warehouse.query(`SELECT * FROM ${from} LIMIT 20`)).rows;
+      rowCount = (await app.warehouse.query(`SELECT count(*)::BIGINT AS n FROM ${from}`)).rows[0].n;
     }
     await result.cleanup();
     return json({ status: "succeeded", rowCount, sample, logs: result.logs, durationMs: Date.now() - started });
@@ -553,6 +573,10 @@ route("POST", /^\/api\/crawlers\/(?:([^/]+)\/)?test-run$/, async ({ app, request
 // Graph
 route("POST", /^\/api\/graph\/suggest$/, async ({ app, request }) => {
   const body = await readJson(request);
+  const unknown = Object.keys(body).filter((key) => key !== "tables");
+  if (unknown.length) throw new Error(`알 수 없는 항목: ${unknown.join(", ")}. 제안할 테이블은 {"tables": ["mart.x"]}로 지정하세요.`);
+  if (body.tables != null && (!Array.isArray(body.tables) || body.tables.some((t) => typeof t !== "string" || !/^(raw|staging|mart)\.[a-z_][a-z0-9_]*$/.test(t))))
+    throw new Error('tables는 "mart.테이블" 형식 문자열 배열이어야 합니다.');
   const state = app.store.read();
   const tables = Array.isArray(body.tables) && body.tables.length ? body.tables : state.datasets.filter((d) => d.layer === "mart").map((d) => d.id);
   if (!tables.length) throw new Error("제안할 테이블이 없습니다. SQL 모델로 마트를 먼저 만들고 실행하세요.");
