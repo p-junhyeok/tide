@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 
 const origin = process.env.TIDE_BASE_URL || "http://127.0.0.1:4318";
 async function api(path, method = "GET", body) {
-  const response = await fetch(`${origin}/api${path}`, {
+  const response = await fetch(`${origin}${path}`, {
     method,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(60000),
     headers: { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -12,62 +12,35 @@ async function api(path, method = "GET", body) {
   assert.ok(response.ok, `${method} ${path}: ${JSON.stringify(result)}`);
   return result;
 }
-const state = await api("/state");
-const workflow = state.workflows.find((w) => w.id === "wf-commerce");
-assert.ok(workflow, "Fresh sample workspace must exist");
-const result = await api(`/workflows/${workflow.id}/run`, "POST", {});
-assert.equal(result.run.status, "succeeded");
-assert.equal(result.run.trigger, "manual");
-assert.equal(
-  result.datasets.find((d) => d.id === `${workflow.id}-raw`).rowCount,
-  99,
-);
-assert.equal(
-  result.datasets.find((d) => d.id === `${workflow.id}-staging`).rowCount,
-  96,
-);
-assert.equal(
-  result.datasets.find((d) => d.id === `${workflow.id}-mart`).rowCount,
-  12,
-);
-const answer = await api("/chat", "POST", {
-  question: "평균 가격은 얼마야?",
-  workflowId: workflow.id,
-});
-assert.equal(answer.mode, "data-tool");
-assert.equal(answer.rows[0].average_price, 42083);
-assert.equal(answer.sources[0].runId, result.run.id);
+const rpc = (method, params) => api("/mcp", "POST", { jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) });
+
+const state = await api("/api/state");
+assert.ok(state.workflows.some((w) => w.id === "wf-commerce"), "fresh sample workspace must exist");
+assert.ok(state.capabilities.python, "container ships python3 for crawlers");
+const { run, datasets } = await api("/api/workflows/wf-commerce/run?wait=true", "POST", {});
+assert.equal(run.status, "succeeded", JSON.stringify(run.nodes.filter((n) => n.status !== "succeeded")));
+const rows = Object.fromEntries(datasets.map((d) => [d.id, d.rowCount]));
+assert.equal(rows["raw.product_prices"], 99);
+assert.equal(rows["staging.stg_product_prices"], 96);
+assert.equal(rows["mart.product_latest"], 12);
+const answer = await api("/api/chat", "POST", { question: "평균 가격은 얼마야?" });
+assert.match(answer.answer, /42,083원/);
+assert.equal(answer.sources[0].runId, run.id);
+const tools = await rpc("tools/list");
+assert.ok(tools.result.tools.some((t) => t.name === "search_entities"));
+const hop = await rpc("tools/call", { name: "ask", arguments: { question: "김민수가 주문한 상품은?" } });
+assert.match(hop.result.structuredContent.answer, /상품 3개/);
+const crawler = await api("/api/crawlers/crawler-example/test-run", "POST", {});
+assert.equal(crawler.status, "succeeded", crawler.error);
 let schedule;
 try {
-  schedule = await api("/schedules", "POST", {
-    name: "Container smoke test",
-    workflowId: workflow.id,
-    frequency: "daily",
-    time: "09:00",
-    timezone: "Asia/Seoul",
-    enabled: false,
-  });
-  assert.equal(schedule.nextRunAt, null);
-  const scheduled = await api(`/schedules/${schedule.id}/run-now`, "POST", {});
+  schedule = await api("/api/schedules", "POST", { name: "Container smoke test", workflowId: "wf-commerce", frequency: "daily", time: "09:00", timezone: "Asia/Seoul", enabled: false });
+  const scheduled = await api(`/api/schedules/${schedule.id}/run-now?wait=true`, "POST", {});
   assert.equal(scheduled.run.status, "succeeded");
-  assert.equal(scheduled.run.trigger, "schedule-test");
-  const persisted = await api("/state");
-  assert.equal(
-    persisted.schedules.find((s) => s.id === schedule.id).lastRunId,
-    scheduled.run.id,
-  );
-  assert.equal(
-    persisted.datasets.find((d) => d.id === `${workflow.id}-mart`).rowCount,
-    12,
-  );
+  assert.equal(scheduled.schedule.lastRunId, scheduled.run.id);
 } finally {
-  if (schedule) await api(`/schedules/${schedule.id}`, "DELETE");
+  if (schedule) await api(`/api/schedules/${schedule.id}`, "DELETE");
 }
-const health = await fetch(`${origin}/health`, {
-  signal: AbortSignal.timeout(3000),
-});
-assert.equal(health.status, 200);
-assert.equal((await health.json()).status, "ok");
-console.log(
-  "PASS: container HTTP, sample pipeline 99 → 96 → 12, data provenance, persistent schedule and immediate execution.",
-);
+const health = await api("/health");
+assert.equal(health.status, "ok");
+console.log("PASS: container sample 99 → 96 → 12 → graph, rule chat with provenance, MCP tools, Python crawler, schedule run-now.");

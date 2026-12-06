@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 .data/
 .env
 .env.*
@@ -6,3 +6,4 @@ node_modules/
 output/
 .DS_Store
 .playwright-cli/
+.omc/

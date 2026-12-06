@@ -1,131 +1,128 @@
-# Tide v0.1의 구조
+# Tide v0.2의 구조
 
-Tide는 시각적 워크플로, 데이터 처리와 실행 기록을 하나의 로컬 프로세스에 연결한 첫 구현입니다. 브라우저 UI는 작업 정의를 편집하고, Node.js 서버는 내장 실행 엔진을 호출한 뒤 상태를 JSON 파일로 저장합니다.
+Tide는 하나의 Node.js 프로세스가 브라우저 UI, HTTP API, MCP 엔드포인트, 예약 실행을 맡고, 데이터는 내장 DuckDB 파일에 저장하는 로컬 우선 데이터 플랫폼입니다.
 
 ## 구성 요소
 
 ```mermaid
 flowchart TB
-    UI[브라우저 UI] --> API[Node.js HTTP API]
-    API --> Engine[내장 데이터 실행 엔진]
-    Scheduler[15초 간격 예약 확인] --> Engine
-    API --> HTTP[공개 HTTPS JSON 소스]
-    Engine --> State[워크플로 · 실행 · 데이터셋]
-    State --> File[.data/state.json]
-    File --> Volume[Docker named volume]
-    API --> Query[데이터 조회 도구]
-    Query --> State
+    UI[브라우저 UI] --> API[HTTP API /api]
+    Agent[AI 에이전트] --> MCP[MCP /mcp]
+    API --> Runner[실행기: 직렬 큐]
+    Scheduler[15초 간격 예약 확인] --> Runner
+    Runner --> WF[워크플로 엔진]
+    WF --> Conn[원천 커넥터]
+    WF --> WH[(DuckDB warehouse.duckdb)]
+    Conn --> Ext[파일 · HTTP · Postgres · MySQL · SQLite · Python 크롤러]
+    WF --> Graph[그래프 빌더]
+    Graph --> WH
+    MCP --> Tools[도구: 그래프 · SQL · 리니지]
+    API --> Assistant[비서: 규칙 / LLM]
+    Assistant --> Tools
+    Tools --> WH
+    API --> Store[state.json · secrets.json]
 ```
 
-`core/engine.mjs`는 저장소나 HTTP 서버에 의존하지 않는 데이터 처리 모듈입니다. `core/scheduler.mjs`는 예약 설정, 다음 시각과 도래한 예약을 처리합니다. `server/api.mjs`가 외부 입력과 HTTP 수집을 검증합니다. `server/local.mjs`는 API 요청과 예약 실행을 같은 프로세스 안에서 순서대로 처리하고, 임시 파일을 쓴 다음 이름을 바꿔 상태를 갱신합니다. 여러 서버 프로세스가 같은 파일에 쓰는 구성은 지원하지 않습니다.
-
-`public/`의 HTML, CSS와 JavaScript 모듈은 빌드 과정 없이 제공됩니다. `public/schedules.js`는 예약 설정 화면과 실행 캘린더입니다. UI의 드래그 좌표와 노드 설정은 워크플로 정의에 저장됩니다.
-
-## 데이터 처리
-
-지원하는 작업 순서는 다음과 같습니다.
-
-```mermaid
-flowchart LR
-    Source[수집] --> Raw[원본 적재]
-    Raw --> Transform[정제]
-    Transform --> Quality[품질 검사]
-    Quality --> Mart[가격 마트]
-    Mart --> Tool[데이터 조회 도구]
-```
-
-각 작업 유형은 워크플로당 하나만 존재합니다. 수집부터 특정 단계까지 연결한 흐름도 허용하지만, 중간 단계를 건너뛸 수 없습니다. 저장과 실행 전에 순환, 중복 연결, 잘못된 선행 작업을 검사합니다.
-
-수집은 내장 샘플, 업로드한 JSON 배열, 공개 HTTPS JSON API를 지원합니다. HTTP 응답은 배열 또는 `data` 속성의 배열을 사용합니다. API는 1MB 이하, 10,000건 이하만 받습니다.
-
-정제는 `sku`, `name`, `category`, `price`, `previous_price`, `date`를 정규화합니다. 필수 값, 날짜 또는 가격이 유효하지 않은 행은 제외하고, 같은 상품과 날짜의 중복은 마지막 값으로 남깁니다. 품질 검사는 원본 건수 대비 잘못된 행의 비율을 확인합니다. 기본 허용 비율은 10%입니다.
-
-마트는 상품별 최신 날짜의 레코드를 선택하고 `change_percent`를 계산합니다. SQL을 실행하거나 데이터 웨어하우스에 테이블을 만드는 기능은 없습니다. 현재 마트는 저장된 JSON 데이터셋입니다.
-
-## 작업 정의와 실행
-
-| 객체 | 내용 |
+| 모듈 | 책임 |
 | --- | --- |
-| Workflow | 이름, 노드 유형·설정·좌표, 연결 목록 |
-| Schedule | 워크플로 ID, 주기·시간대·활성화, 다음 실행, 최근 결과 |
-| Run | 실행 시각, 트리거, 성공·실패, 단계별 로그·건수, 실행 당시 정의 복사본 |
-| Dataset | 원본·정제·마트 레코드, 컬럼 목록, 생성 실행, 상위 데이터셋 |
-| Connection | 서비스 유형, 주소, 리전, 실제 테스트 또는 미지원 상태 |
+| `core/warehouse.mjs` | DuckDB 연결, 적재, 모델 구체화, 테스트, 테이블 교체, 읽기 전용 SQL 검증 |
+| `core/connectors.mjs` | 원천별 수집, HTTP 주소 검사, DB 연결 정보, 비밀 정보 가리기 |
+| `core/crawler.mjs` | Python 크롤러 실행(임시 폴더, 환경 변수 정리, 시간 제한) |
+| `core/workflow.mjs` | DAG 검증, `ref()`/`source()` 해석, 실행 순서, 재시도, 실패 격리 |
+| `core/graph.mjs` | 그래프 설정 검증·생성, 자동 제안, 검색, 이웃, 리니지 |
+| `core/tools.mjs` | MCP·LLM·규칙 모드가 함께 쓰는 도구 |
+| `core/assistant.mjs` | 규칙 모드 답변과 LLM 호출, 출처 계산 |
+| `core/llm.mjs` | Anthropic(공식 SDK), OpenAI 호환, Ollama 어댑터 |
+| `core/scheduler.mjs` | 예약 설정, 다음 실행 시각, 도래한 예약 처리 |
+| `core/state.mjs` | 초기 상태와 샘플 워크플로, 재시작 복구 |
+| `server/app.mjs` | 앱 조립, 이전 버전 상태 보관, `/health`·`/mcp`·`/api` 분기 |
+| `server/api.mjs` | REST API |
+| `server/runner.mjs` | 비동기 실행 큐와 진행 상황 저장 |
+| `server/mcp.mjs` | MCP JSON-RPC 처리와 Origin 검사 |
+| `server/store.mjs` | 상태·비밀 정보 파일의 직렬화된 원자적 저장 |
+| `bin/tide-mcp.mjs` | 표준 입출력 ↔ HTTP MCP 연결 |
 
-실행 기록은 최근 1,000개를 보관합니다. 실행 상태는 `succeeded` 또는 `failed`입니다. 단계는 `succeeded`, `failed`, `skipped`를 기록합니다. HTTP 수집 실패도 실패한 실행으로 남습니다. 트리거는 수동 `manual`, 예약 `scheduled`, 스케줄 즉시 실행 `schedule-test`를 구분합니다. 예약 실행에는 `scheduleId`와 `scheduledFor`도 기록합니다.
+런타임 의존성은 `@duckdb/node-api`와 `@anthropic-ai/sdk` 두 개입니다.
 
-실패한 단계 뒤의 작업은 실행하지 않습니다. 실패 전 만들어진 원본과 정제 데이터는 갱신될 수 있지만, 생성하지 못한 마트는 마지막 성공 결과를 유지합니다. 따라서 서로 다른 계층의 현재 데이터셋이 같은 실행에서 생성됐다고 가정하면 안 됩니다. 각 데이터셋의 `runId`와 `updatedAt`을 확인해야 합니다.
+## 데이터 계층
 
-현재 데이터셋 ID는 워크플로와 계층별로 고정됩니다. 재실행은 해당 계층의 현재 값을 교체하므로 테이블이나 레코드가 누적되지 않습니다. 과거 실행의 데이터 전체를 버전별로 저장하지는 않습니다. **다시 실행**은 과거 정의 복사본이 아닌 현재 저장된 정의를 사용합니다.
+| 스키마 | 만드는 작업 | 예 |
+| --- | --- | --- |
+| `raw` | 원천 노드 | `raw.product_prices` (+ `_tide_row`, `_tide_loaded_at`) |
+| `staging` | `layer: staging` 모델 | `staging.stg_product_prices` |
+| `mart` | `layer: mart` 모델 | `mart.product_latest` |
+| `graph` | 그래프 노드 | `graph.nodes`, `graph.edges` |
 
-수동 실행은 요청 안에서 끝나는 동기 처리입니다. 예약 실행은 서버 내부 루프가 같은 실행 함수를 호출합니다. 별도 작업 큐, 분산 실행기, 자동 재시도, 단계 재개와 실행 취소는 없습니다.
+테이블 이름은 워크스페이스 전체에서 하나의 작업만 만들 수 있습니다. 다른 워크플로가 만든 테이블과 모델은 `source()`/`ref()`로 참조할 수 있지만, 그 테이블은 해당 워크플로가 먼저 실행되어 있어야 합니다.
+
+## 워크플로 실행
+
+노드는 `source`, `model`, `graph` 세 종류이고 최대 50개입니다. 저장할 때 다음을 검사합니다.
+
+- 순환 연결, 없는 대상, 중복 연결
+- 테이블 이름 중복(워크플로 안팎)
+- 모델 SQL의 `source()`/`ref()` 대상이 연결된 앞 단계에 있는지
+- 모델 SQL이 `SELECT`/`WITH` 문 하나인지, 허용된 스키마만 쓰는지
+- 그래프 설정의 엔티티·관계 형식
+
+실행 요청은 `202`와 실행 ID를 바로 반환하고, 실행은 서버의 직렬 큐에서 하나씩 처리됩니다. 노드마다 상태(`pending → running → succeeded/failed/skipped`), 시도 횟수, 로그, 처리 건수, 테스트 결과를 저장하므로 UI는 `GET /api/runs/:id`로 진행 상황을 봅니다. `?wait=true`는 끝날 때까지 기다립니다. 같은 워크플로를 실행 중에 다시 요청하면 `409`입니다.
+
+- **재시도**: 노드의 `retries`(0~3)만큼 2초 간격으로 다시 시도합니다. 데이터 테스트 실패는 재시도하지 않습니다.
+- **실패 격리**: 실패한 노드의 하위 노드만 `skipped`가 되고, 독립 분기는 계속 실행합니다. `run.error`에 첫 실패 노드와 원인을 기록합니다.
+- **취소**: `POST /api/runs/:id/cancel`은 대기 중인 실행을 바로 `cancelled`로 바꾸고, 실행 중이면 진행 중인 크롤러의 프로세스 그룹과 HTTP 페이지 수집을 멈춘 뒤 남은 노드를 `skipped`로 둡니다. 이미 시작한 SQL 모델 생성은 끝까지 진행합니다. 마지막 노드까지 끝난 뒤 도착한 취소는 결과를 바꾸지 않습니다.
+- **원천 순서**: 원천 노드 사이의 연결은 데이터 전달 없이 실행 순서만 정합니다.
+- **모델 테이블 교체**: 테이블 모델은 `<계층>.__tide_<이름>`에 먼저 만들고 테스트를 통과하면 한 트랜잭션에서 기존 테이블과 교체합니다. 테스트가 실패하면 기존 테이블을 유지합니다. 뷰 모델은 바로 만들고 테스트합니다.
+- **크롤러 정리**: 크롤러 프로세스 그룹 ID를 `.data/crawler-pids/`에 기록하고, 서버가 비정상 종료된 뒤 다시 시작할 때 아직 남은 크롤러(`main.py`)를 종료합니다.
+- **재시작 복구**: 서버가 실행 중에 중단되면 다음 시작 때 해당 실행을 `failed`로 표시합니다. 처리 중이던 노드는 `failed`, 대기 중이던 노드는 `skipped`가 됩니다.
+
+실행 기록은 최근 1,000개를 보관하며, 실행 당시 워크플로 복사본(`workflowSnapshot`)을 포함합니다.
+
+## 지식 그래프와 리니지
+
+그래프 노드 설정은 엔티티(`name`, `label`, `model`, `key`, `title`, `properties`)와 관계(`type`, `label`, `model`, `from{entity,column}`, `to{entity,column}`)입니다. 실행하면 해당 워크플로가 만든 그래프 행을 지우고 다시 씁니다. 엔티티 ID는 `<엔티티>:<키 값>`이며, 양 끝 엔티티가 없는 관계는 제외하고 그 수를 로그에 남깁니다.
+
+리니지는 저장된 데이터셋 메타데이터(`origin`, `upstream`)와 그래프 설정에서 계산합니다. 추측하지 않으므로, 실행한 적 없는 테이블은 리니지에 나타나지 않습니다.
+
+자동 제안(`POST /api/graph/suggest`)은 테이블의 실제 값을 집계해 키·이름·범주·외래 키 후보를 고르고 이유를 함께 반환합니다. 결과는 저장하지 않으며, 사용자가 확정해 워크플로를 저장해야 반영됩니다.
 
 ## 예약 실행과 캘린더
 
-하나의 워크플로에 여러 독립 스케줄을 등록할 수 있습니다. 주기는 매일 `daily` 또는 선택 요일 `weekly`입니다. 실행 시간은 `HH:mm`이며, 지원 시간대는 `Asia/Seoul`과 `UTC`입니다. 주간 예약의 `daysOfWeek`는 일요일 0부터 토요일 6까지의 정수 배열입니다.
-
-스케줄은 생성·편집·일시정지·재개·삭제와 즉시 실행을 지원합니다. 활성 스케줄에는 UTC ISO 형식의 `nextRunAt`을 저장합니다. 일시정지하면 다음 실행 시각은 `null`이 되고, 재개 시 현재 시각 이후의 다음 예약을 계산합니다. 즉시 실행은 활성화 상태와 다음 예약 시각을 바꾸지 않습니다.
-
-서버는 시작 직후와 15초마다 예약을 확인합니다. 도래한 작업은 API 요청과 같은 직렬 큐에서 실행하므로 정확한 초 단위 시작은 보장하지 않습니다. 컴퓨터나 컨테이너가 중지된 동안은 실행할 수 없습니다. 저장된 다음 시각이 과거라면 재시작 시 스케줄당 한 번 실행하고 미래의 다음 시각으로 이동합니다. 누락된 회차를 각각 재처리하지 않습니다.
-
-실행 전 다음 시각을 먼저 저장하므로, 그 저장과 실제 실행 사이에 서버가 중단되면 해당 회차가 누락될 수 있습니다. 이 구현은 단일 프로세스용이며, 분산 실행이나 정확히 한 번 실행을 보장하지 않습니다. 재시도와 기간 재처리는 별도 확장 항목입니다.
-
-실행 캘린더는 현재 주를 포함한 26주, 182칸을 표시합니다. 실제 저장된 실행을 시작 시각의 `Asia/Seoul` 날짜로 묶으며, 수동·예약·스케줄 즉시 실행을 모두 포함합니다. 날짜별 성공·실패 상태를 보여주고, 날짜를 선택하면 해당 실행의 로그로 이동합니다. 워크플로 필터는 스케줄 목록과 실행 캘린더에 적용합니다.
-
-캘린더는 예약 예정 건수를 실행 성과로 표시하지 않습니다. 최근 1,000개 실행만 남기므로 오래된 칸이 비어 있어도 과거에 실행이 없었다는 뜻은 아닙니다. 브라우저에 표시된 실행 기록은 영구 감사 로그가 아닙니다.
-
-## 메타데이터와 데이터 조회
-
-원본·정제·마트 데이터셋에 저장 위치 대신 논리 ID, 컬럼, 건수와 갱신 시각을 기록합니다. `upstream`은 내장 작업이 만든 데이터셋 관계입니다. 외부 SQL 분석이나 컬럼 단위 추론은 수행하지 않습니다.
-
-데이터 조회 도구는 질문 문자열에서 지원 유형을 선택하고 실제 마트를 계산합니다. 가격 상승·하락, 평균 가격, 상품 수와 카테고리별 요약을 지원합니다. 지원하지 않는 질문은 오류로 응답하며 답을 생성하지 않습니다. 응답에는 데이터셋 ID, 이름, 갱신 시각과 생성 실행을 포함합니다.
-
-UI는 가장 최근에 갱신된 마트를 조회합니다. API는 선택적으로 `workflowId`를 받을 수 있습니다. 대화 내용은 브라우저 메모리에만 있으며 워크스페이스 파일에 저장하지 않습니다. LangGraph 실행 기록, LLM 호출과 문서 검색은 현재 구조에 포함되지 않습니다.
-
-## 클라우드 연결 경계
-
-HTTP 연결 테스트는 주소를 실제 조회하고 JSON 레코드 형식을 검사합니다. AWS, GCP, Azure 설정은 이름과 리전 등을 보관할 뿐 인증하거나 자원을 생성하지 않습니다. 연결 등록과 워크플로 수집 설정은 독립적입니다.
-
-이후 확장할 때는 데이터 소스 커넥터와 작업 실행 어댑터를 나누는 방향을 검토합니다. 현재 별도의 플러그인 인터페이스는 구현하지 않았습니다.
+v0.1의 예약 규칙을 유지합니다. 워크플로마다 여러 예약(매일·요일 선택, `Asia/Seoul`·`UTC`)을 둘 수 있고, 서버는 시작 직후와 15초마다 도래한 예약을 확인합니다. 다음 실행 시각을 먼저 저장한 뒤 실행하므로 그 사이 서버가 중단되면 해당 회차가 누락될 수 있습니다. 꺼져 있던 동안 지난 예약은 재시작 시 한 번으로 합쳐 실행합니다. 실행 캘린더는 최근 1,000개 실행으로 26주를 표시합니다.
 
 ## API
 
+JSON 요청은 `Content-Type: application/json`을 사용하고, 오류는 `{ "error": "설명" }`입니다. 다른 출처(Origin)의 변경 요청은 `403`입니다.
+
 | 메서드와 경로 | 결과 |
 | --- | --- |
-| `GET /api/state` | 워크플로, 스케줄, 실행, 데이터셋과 연결 |
-| `POST /api/workflows` | 새 템플릿 워크플로 생성 |
-| `PUT /api/workflows/:id` | 검증 후 작업 정의 저장 |
-| `POST /api/workflows/:id/run` | 실행 후 `{run, datasets}` 반환 |
-| `POST /api/schedules` | 예약 설정 검증 후 생성 |
-| `PUT /api/schedules/:id` | 예약 이름·대상·주기·시간·시간대·활성화 수정 |
-| `POST /api/schedules/:id/toggle` | `{enabled: boolean}`으로 일시정지 또는 재개 |
-| `POST /api/schedules/:id/run-now` | 다음 예약을 유지하고 즉시 실행, `{run, datasets, schedule}` 반환 |
-| `DELETE /api/schedules/:id` | 예약 삭제, 과거 실행 기록 유지 |
-| `POST /api/chat` | `{question, workflowId?}`를 받아 실제 데이터 조회 |
-| `POST /api/connections` | 비밀 정보 없이 연결 설정 생성 |
-| `POST /api/connections/:id/test` | HTTP 실제 조회 또는 미지원 상태 기록 |
-| `GET /api/export` | 현재 워크스페이스 JSON 다운로드 |
-
-JSON 요청은 `Content-Type: application/json`을 사용합니다. 오류 응답은 `{ "error": "설명" }`입니다. 데이터 처리 실패는 유효한 실행 결과이므로 HTTP 200과 `run.status: "failed"`로 구분합니다. 요청 형식 오류는 400, 요청 크기 초과는 413, 없는 경로는 404입니다.
-
-예약 생성 본문은 다음 형식입니다.
-
-```json
-{
-  "name": "평일 아침 가격 갱신",
-  "workflowId": "wf-commerce",
-  "frequency": "weekly",
-  "time": "09:00",
-  "daysOfWeek": [1, 2, 3, 4, 5],
-  "timezone": "Asia/Seoul",
-  "enabled": true
-}
-```
-
-예약 ID, 다음 실행 시각과 최근 실행 결과는 서버가 관리합니다. 편집 요청은 이러한 시스템 필드를 덮어쓰지 않습니다.
+| `GET /api/state` | 워크플로, 실행, 데이터셋, 연결(`hasSecret`), 스케줄, 업로드, 크롤러, 설정, `capabilities` |
+| `POST /api/workflows` | `{name}` 빈 워크플로, `{template: "commerce"}` 샘플 |
+| `PUT /api/workflows/:id` | 검증 후 저장 |
+| `DELETE /api/workflows/:id` | 삭제(스케줄이 있으면 거부). `?dropData=true`면 테이블·그래프 데이터도 삭제 |
+| `POST /api/workflows/:id/run` | `202 {runId}`, `?wait=true`면 `{run, datasets}` |
+| `POST /api/workflows/:id/preview` | `{nodeId, sql?, nodes?, edges?}` → 모델 SQL 50행 미리보기 |
+| `GET /api/node-template/:type` | 새 노드 기본값 |
+| `GET /api/runs/:id` | 실행 상세 |
+| `POST /api/runs/:id/cancel` | 대기·실행 중인 실행 취소(`202`), 끝난 실행은 `409` |
+| `POST /api/schedules`, `PUT/DELETE /api/schedules/:id` | 예약 관리 |
+| `POST /api/schedules/:id/toggle` · `/run-now` | 일시정지·재개, 즉시 실행(`?wait=true`) |
+| `GET /api/datasets/:id/preview` · `/csv` | 미리보기, CSV 다운로드 |
+| `POST /api/query` | 읽기 전용 SQL |
+| `POST /api/uploads?name=파일명` | 파일 본문 업로드(최대 50MB) |
+| `DELETE /api/uploads/:id` | 사용 중이 아니면 삭제 |
+| `POST /api/connections`, `PUT/DELETE /api/connections/:id` | 연결 관리(`secret`은 별도 저장) |
+| `POST /api/connections/:id/test` | DB 테이블 목록 또는 HTTP 조회 확인 |
+| `POST /api/crawlers`, `PUT/DELETE /api/crawlers/:id` | 크롤러 관리, 코드 변경 시 버전 증가 |
+| `GET /api/crawlers/:id/versions/:n` | 이전 버전 코드 |
+| `POST /api/crawlers/:id/test-run` | 적재 없이 실행 결과 20행과 로그 |
+| `POST /api/graph/suggest` | 엔티티·관계 제안 |
+| `GET /api/graph/stats` · `/search` · `/entities/:id` · `/subgraph` · `/lineage` | 그래프 조회 |
+| `POST /api/chat` | `{question, history?}` → 출처 포함 답변 |
+| `PUT /api/settings/llm` | LLM 제공자·모델·주소·키 |
+| `GET /api/export` | 워크스페이스 JSON(비밀 정보 제외) |
+| `POST /mcp` | MCP JSON-RPC ([MCP 문서](mcp.md)) |
+| `GET /health` | 상태 확인 |
 
 ## 실행과 보관
 
-Docker 컨테이너는 비루트 사용자로 실행됩니다. 호스트의 기본 주소는 `127.0.0.1:4318`이고, 컨테이너는 `/app/.data`에 상태를 기록합니다. `/api/state` 응답으로 상태 검사를 수행합니다.
-
-작업 공간에는 인증과 사용자별 권한이 없습니다. 로컬 단일 사용 범위와 비밀 정보 취급은 [보안 문서](../SECURITY.md)를 확인하세요.
+Docker 이미지는 `node:24-bookworm-slim`에 `python3`, `requests`, `beautifulsoup4`를 설치하고, DuckDB의 `postgres`·`mysql`·`sqlite` 확장을 미리 내려받습니다. 컨테이너는 비루트 사용자로 실행하며 호스트의 `127.0.0.1`에만 포트를 엽니다. 상태와 데이터는 `/app/.data`(`tide-data` 볼륨)에 저장합니다.
