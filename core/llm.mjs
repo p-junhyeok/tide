@@ -3,11 +3,11 @@ import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
 import { TOOL_DEFS } from "./tools.mjs";
 
 export const PROVIDERS = ["none", "anthropic", "openai", "ollama"];
-export const DEFAULT_MODELS = { anthropic: "claude-opus-5-5" };
+const DEFAULT_MODELS = { anthropic: "claude-opus-5-5" };
 const MAX_TOOL_ROUNDS = 8;
 const RESULT_LIMIT = 40000;
 
-export const SYSTEM_PROMPT = `당신은 Tide 데이터 플랫폼의 데이터 비서입니다. 사용자의 질문에 Tide 웨어하우스와 지식 그래프의 실제 데이터만으로 답합니다.
+const SYSTEM_PROMPT = `당신은 Tide 데이터 플랫폼의 데이터 비서입니다. 사용자의 질문에 Tide 웨어하우스와 지식 그래프의 실제 데이터만으로 답합니다.
 
 - 먼저 graph_overview 또는 list_datasets로 어떤 데이터가 있는지 확인하고, search_entities·get_entity로 그래프를 탐색하고, 집계가 필요하면 query_sql을 쓰세요.
 - 도구 결과에 없는 사실은 만들지 말고, 데이터로 답할 수 없으면 무엇이 부족한지 말하세요.

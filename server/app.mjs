@@ -11,7 +11,7 @@ import { handleApi, askWith } from "./api.mjs";
 import { trackCrawlerPids } from "../core/crawler.mjs";
 import { handleMcpMessage, allowedMcpOrigin, MCP_VERSIONS } from "./mcp.mjs";
 
-export const VERSION = "0.2.0";
+const VERSION = "0.2.0";
 
 function pythonAvailable() {
   const result = spawnSync(process.env.TIDE_PYTHON || "python3", ["--version"], { encoding: "utf8" });

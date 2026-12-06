@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 export const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
-export const SCHEMAS = ["raw", "staging", "mart", "graph"];
+const SCHEMAS = ["raw", "staging", "mart", "graph"];
 const QUERYABLE = new Set(SCHEMAS);
 const NUMERIC = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|DECIMAL|FLOAT|DOUBLE)/;
 const DENIED_FUNCTIONS = /^(getenv|read_|glob|parquet_|sniff_csv|query$|query_table|current_setting|duckdb_secrets|which_secret|install|load)/i;
@@ -24,14 +24,6 @@ export function friendlySqlError(error) {
   if ((m = /Could not convert string '([^']*)' to (\w+)/.exec(raw))) return `값 '${m[1]}'을(를) ${m[2]} 형식으로 바꿀 수 없습니다. try_cast(...)를 사용해 보세요.`;
   if (/must appear in the GROUP BY clause/.test(raw)) return `GROUP BY에 없는 컬럼을 집계 없이 선택했습니다. (${first})`;
   return first;
-}
-
-export function assertIdent(name, what = "이름") {
-  if (typeof name !== "string" || !IDENT.test(name))
-    throw new Error(
-      `${what}은 영문 소문자·숫자·밑줄로 시작하는 63자 이하 식별자여야 합니다. (${name ?? "비어 있음"})`,
-    );
-  return name;
 }
 
 export function tableRef(id) {

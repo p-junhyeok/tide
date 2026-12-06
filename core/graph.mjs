@@ -205,7 +205,7 @@ async function graphReady(warehouse) {
   return Boolean(await warehouse.tableInfo("graph.nodes"));
 }
 
-export function searchTerms(text) {
+function searchTerms(text) {
   return [
     ...new Set(
       String(text)

@@ -122,7 +122,7 @@ function parseJson(buffer) {
   }
 }
 
-export function pickRecords(payload, recordsPath) {
+function pickRecords(payload, recordsPath) {
   let value = payload;
   if (recordsPath) {
     for (const key of String(recordsPath).split(".").filter(Boolean)) value = value?.[key];
@@ -146,7 +146,7 @@ function authHeaders(connection, secret) {
 
 // With a connection, the request must stay on the connection's origin so its token is never
 // sent to another host.
-export function resolveHttpUrl(config, connection) {
+function resolveHttpUrl(config, connection) {
   const raw = String(config.url ?? "").trim();
   if (!connection?.url) return raw;
   const base = connection.url.endsWith("/") ? connection.url : `${connection.url}/`;

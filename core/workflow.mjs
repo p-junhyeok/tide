@@ -3,7 +3,7 @@ import { SAMPLES } from "./samples.mjs";
 import { IDENT, tableRef, friendlySqlError } from "./warehouse.mjs";
 import { buildGraph, validateGraphConfig } from "./graph.mjs";
 
-export const NODE_TYPES = ["source", "model", "graph"];
+const NODE_TYPES = ["source", "model", "graph"];
 export const TEST_TYPES = ["not_null", "unique", "accepted_values", "min_rows"];
 const REF = /\{\{\s*(ref|source)\(\s*['"]([^'"]+)['"]\s*\)\s*\}\}/g;
 const now = () => new Date().toISOString();

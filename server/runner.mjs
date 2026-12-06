@@ -52,7 +52,7 @@ export function createRunner(app) {
             const latest = pending;
             pending = null;
             lastWrite = Date.now();
-            persistRun(latest).catch(() => {});
+            persistRun(latest).catch((error) => console.error("실행 진행 상황 저장 실패:", error.message));
           }
         }, 500).unref();
       } else pending = snapshot;

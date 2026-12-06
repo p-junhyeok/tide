@@ -71,7 +71,7 @@ const datasetSummary = (d) => ({
 
 // Minimal JSON Schema check for the subset the tool schemas use (object, string, integer, enum,
 // required, additionalProperties: false) so agents get a clear error instead of a silent default.
-export function validateToolInput(name, input) {
+function validateToolInput(name, input) {
   const def = TOOL_DEFS.find((tool) => tool.name === name);
   if (!def) throw new Error(`알 수 없는 도구입니다: ${name}`);
   if (input == null) input = {};
