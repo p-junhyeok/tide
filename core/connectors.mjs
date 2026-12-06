@@ -74,10 +74,15 @@ function guardedLookup(hostname, options, callback) {
   });
 }
 
-export function httpRequest(url, { headers = {}, timeoutMs = 15000, signal } = {}) {
+export function httpRequest(url, { headers = {}, timeoutMs = 15000, totalTimeoutMs = 60000, signal } = {}) {
   const target = new URL(url);
   const client = target.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
+    // `timeout` only fires on silence; a total deadline stops servers that trickle bytes forever.
+    const deadline = setTimeout(
+      () => request.destroy(Object.assign(new Error(`외부 응답이 ${totalTimeoutMs / 1000}초 안에 끝나지 않았습니다.`), { name: "TimeoutError" })),
+      totalTimeoutMs,
+    );
     const request = client.request(target, { method: "GET", headers, lookup: guardedLookup, timeout: timeoutMs, signal }, (response) => {
       if (response.statusCode >= 300 && response.statusCode < 400) {
         response.resume();
@@ -96,10 +101,14 @@ export function httpRequest(url, { headers = {}, timeoutMs = 15000, signal } = {
           reject(new Error("외부 응답은 20MB 이하만 지원합니다."));
         } else chunks.push(chunk);
       });
-      response.on("end", () => resolve({ status: response.statusCode, body: Buffer.concat(chunks) }));
+      response.on("end", () => {
+        clearTimeout(deadline);
+        resolve({ status: response.statusCode, body: Buffer.concat(chunks) });
+      });
       response.on("error", reject);
     });
     request.on("timeout", () => request.destroy(Object.assign(new Error(`외부 응답이 ${timeoutMs / 1000}초를 넘었습니다.`), { name: "TimeoutError" })));
+    request.on("close", () => clearTimeout(deadline));
     request.on("error", (error) => reject(error.code === "EPRIVATE" || error.name === "TimeoutError" ? error : new Error(`외부 API에 연결하지 못했습니다: ${error.message}`)));
     request.end();
   });

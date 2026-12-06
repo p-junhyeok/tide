@@ -59,6 +59,11 @@ export function createRunner(app) {
     };
     try {
       if (!workflow) throw new Error("실행할 워크플로를 찾을 수 없습니다.");
+      // Cancelled while still queued: it was already marked cancelled; never show it as running.
+      if (controllers.get(runId)?.signal.aborted) {
+        const run = app.store.read().runs.find((item) => item.id === runId);
+        return { run: { ...run, ...metadata }, datasets: [] };
+      }
       const { run, datasets } = await executeWorkflow(workflow, await context(state, workflowId, runId), {
         runId,
         trigger: metadata.trigger,

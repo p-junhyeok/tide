@@ -69,6 +69,7 @@ export async function buildGraph(node, ctx, log) {
   // One transaction: a failed rebuild keeps the previous graph, and readers never see a half-built one.
   let nodeCount = 0;
   let edgeCount = 0;
+  const pendingLogs = [];
   await warehouse.transaction(async (tx) => {
     await tx.run("DELETE FROM graph.edges WHERE workflow_id = ?", [workflowId]);
     await tx.run("DELETE FROM graph.nodes WHERE workflow_id = ?", [workflowId]);
@@ -85,7 +86,7 @@ export async function buildGraph(node, ctx, log) {
       );
       const count = (await tx.query("SELECT count(*)::BIGINT AS n FROM graph.nodes WHERE workflow_id = ? AND entity = ?", [workflowId, e.name])).rows[0].n;
       nodeCount += count;
-      log(`엔티티 ${e.name}${e.label ? `(${e.label})` : ""}: ${count.toLocaleString()}개 노드 ← ${e.model}.${e.key}`);
+      pendingLogs.push(`엔티티 ${e.name}${e.label ? `(${e.label})` : ""}: ${count.toLocaleString()}개 노드 ← ${e.model}.${e.key}`);
     }
     for (const r of relations) {
       const from = `${quoteLiteral(r.from.entity)} || ':' || CAST(${quoteIdent(r.from.column)} AS VARCHAR)`;
@@ -101,9 +102,10 @@ export async function buildGraph(node, ctx, log) {
       );
       const count = (await tx.query("SELECT count(*)::BIGINT AS n FROM graph.edges WHERE workflow_id = ? AND type = ?", [workflowId, r.type])).rows[0].n;
       edgeCount += count;
-      log(`관계 ${r.from.entity} -[${r.type}]-> ${r.to.entity}: ${count.toLocaleString()}개${total > count ? ` (연결 대상이 없는 ${total - count}건 제외)` : ""}`);
+      pendingLogs.push(`관계 ${r.from.entity} -[${r.type}]-> ${r.to.entity}: ${count.toLocaleString()}개${total > count ? ` (연결 대상이 없는 ${total - count}건 제외)` : ""}`);
     }
   });
+  for (const line of pendingLogs) log(line);
   const upstream = [...new Set([...entities, ...relations].map((item) => item.model))];
   const datasets = [];
   for (const id of ["graph.nodes", "graph.edges"]) {

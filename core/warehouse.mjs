@@ -289,12 +289,25 @@ export async function openWarehouse(file = ":memory:") {
     if (ast.statements.length !== 1)
       throw new Error("SQL 문은 하나만 입력하세요. 세미콜론으로 여러 문장을 넣을 수 없습니다.");
     const tables = new Set();
-    // CTE names are scoped: a CTE declared inside a subquery must not whitelist the same unqualified name
-    // elsewhere, because DuckDB resolves unknown unqualified names to main.* or to file replacement scans.
+    const SYSTEM_NAME = /^(pg_|duckdb_|sqlite_|information_schema)/i;
+    // CTE names follow SQL scoping: a CTE body sees only the CTEs declared before it (plus itself when it is
+    // recursive), and the main query sees all of them. Anything else unqualified would resolve to main.*,
+    // system views or file replacement scans, so it is rejected.
     const walk = (node, scopes) => {
       if (Array.isArray(node)) return node.forEach((child) => walk(child, scopes));
       if (!node || typeof node !== "object") return;
-      if (node.cte_map?.map?.length) scopes = [...scopes, new Set(node.cte_map.map.map((entry) => String(entry.key).toLowerCase()))];
+      if (node.cte_map?.map?.length) {
+        const declared = [];
+        for (const entry of node.cte_map.map) {
+          const name = String(entry.key).toLowerCase();
+          if (SYSTEM_NAME.test(name)) throw new Error(`CTE 이름으로 시스템 이름을 쓸 수 없습니다: ${entry.key}`);
+          const recursive = entry.value?.query_node?.type === "RECURSIVE_CTE_NODE";
+          walk(entry.value, [...scopes, new Set(recursive ? [...declared, name] : declared)]);
+          declared.push(name);
+        }
+        const rest = { ...node, cte_map: undefined };
+        return walk(Object.values(rest), [...scopes, new Set(declared)]);
+      }
       if (node.type === "TABLE_FUNCTION")
         throw new Error("파일·네트워크를 읽는 테이블 함수는 사용할 수 없습니다.");
       if (node.type === "SHOW_REF") throw new Error("SHOW·DESCRIBE 문은 사용할 수 없습니다. list_datasets로 구조를 확인하세요.");
@@ -305,7 +318,7 @@ export async function openWarehouse(file = ":memory:") {
         if (node.catalog_name) throw new Error("다른 데이터베이스는 조회할 수 없습니다.");
         if (/[/\\.:]/.test(name)) throw new Error(`파일이나 주소처럼 보이는 테이블 이름은 사용할 수 없습니다: ${name}`);
         if (!node.schema_name) {
-          if (scopes.some((frame) => frame.has(name.toLowerCase()))) return;
+          if (!SYSTEM_NAME.test(name) && scopes.some((frame) => frame.has(name.toLowerCase()))) return;
           throw new Error(`${name}: 스키마를 붙여 ${[...allowSchemas].join(", ")} 중 하나의 테이블을 조회하세요. 예: mart.product_latest`);
         }
         if (!allowSchemas.has(String(node.schema_name).toLowerCase()))

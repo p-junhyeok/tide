@@ -270,12 +270,22 @@ test("SQL guard: CTE names are scoped and file-like names, SHOW and main.* are r
     "SHOW ALL TABLES",
     "SHOW TABLES",
     "DESCRIBE mart.product_latest",
+    "WITH secret AS (SELECT * FROM secret) SELECT * FROM secret",
+    "WITH secret AS MATERIALIZED (SELECT * FROM secret) SELECT * FROM secret",
+    "WITH a AS (WITH secret AS (SELECT * FROM secret) SELECT * FROM secret) SELECT * FROM a",
+    "WITH x AS (SELECT * FROM secret), secret AS (SELECT 1 AS s) SELECT * FROM x",
+    "WITH pg_settings AS (SELECT * FROM pg_settings) SELECT * FROM pg_settings",
+    "WITH duckdb_databases AS (SELECT * FROM duckdb_databases) SELECT database_name, path FROM duckdb_databases",
+    "SELECT * FROM pg_class",
   ];
   for (const sql of payloads) {
     const res = await call(app, "/api/query", "POST", { sql });
     assert.equal(res.status, 400, `should block: ${sql}`);
     assert.equal(JSON.stringify(res.body).includes("guarded"), false);
   }
+  const recursive = await call(app, "/api/query", "POST", { sql: "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT count(*) AS n FROM r" });
+  assert.equal(recursive.status, 200, JSON.stringify(recursive.body));
+  assert.equal(recursive.body.rows[0].n, 3);
   const ok = await call(app, "/api/query", "POST", { sql: "WITH a AS (SELECT * FROM mart.product_latest), b AS (SELECT * FROM a) SELECT count(*) AS n FROM (WITH c AS (SELECT * FROM b) SELECT * FROM c)" });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(ok.body.rows[0].n, 12);
