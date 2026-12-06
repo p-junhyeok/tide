@@ -58,7 +58,8 @@ function validateNodeConfig(node) {
       check(c.timeoutSeconds == null || (Number.isInteger(c.timeoutSeconds) && c.timeoutSeconds >= 1 && c.timeoutSeconds <= 3600), `${where} 시간 제한은 1~3600초입니다.`);
     }
   } else if (node.type === "model") {
-    check(IDENT.test(c.name ?? ""), `${where} 모델 이름은 영문 소문자·숫자·밑줄(예: stg_orders)로 입력하세요.`);
+    check(IDENT.test(c.name ?? "") && c.name.length <= 56, `${where} 모델 이름은 영문 소문자·숫자·밑줄로 56자 이하(예: stg_orders)로 입력하세요.`);
+    check(!c.name.startsWith("__tide_"), `${where} '__tide_'로 시작하는 이름은 Tide 내부용입니다.`);
     check(["staging", "mart"].includes(c.layer), `${where} 계층은 staging 또는 mart입니다.`);
     check([undefined, "table", "view"].includes(c.materialized), `${where} 구체화 방식은 table 또는 view입니다.`);
     check(typeof c.sql === "string" && c.sql.trim() && c.sql.length <= 20000, `${where} SELECT SQL을 입력하세요.`);
@@ -248,9 +249,8 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
         log(`재시도 ${attempt - 1}/${maxAttempts - 1}회를 2초 뒤 시작합니다.`);
         await sleep(ctx.retryDelayMs ?? 2000);
         if (cancelled()) {
-          entry.status = "failed";
-          entry.error = "사용자가 실행을 취소했습니다.";
-          log(entry.error);
+          entry.status = "skipped";
+          log("사용자가 실행을 취소해 재시도하지 않았습니다.");
           break;
         }
       }
@@ -319,9 +319,10 @@ export async function executeWorkflow(workflow, ctx, { trigger = "manual", runId
     entry.finishedAt = now();
     await onProgress(run);
   }
-  run.status = cancelled() ? "cancelled" : run.nodes.some((n) => n.status === "failed") ? "failed" : "succeeded";
+  const stoppedByCancel = cancelled() && run.nodes.some((n) => n.status !== "succeeded");
+  run.status = stoppedByCancel ? "cancelled" : run.nodes.some((n) => n.status === "failed") ? "failed" : "succeeded";
   const firstFailure = run.nodes.find((n) => n.status === "failed");
-  run.error = cancelled() ? "사용자가 실행을 취소했습니다." : firstFailure ? `${firstFailure.label}: ${firstFailure.error}` : null;
+  run.error = stoppedByCancel ? "사용자가 실행을 취소했습니다." : firstFailure ? `${firstFailure.label}: ${firstFailure.error}` : null;
   run.finishedAt = now();
   run.durationMs = Math.max(1, Math.round(performance.now() - start));
   run.summary = {

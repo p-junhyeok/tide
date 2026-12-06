@@ -37,19 +37,25 @@ export async function readJsonFile(file, fallback) {
 
 export function createSecrets(file) {
   let cache;
+  let chain = Promise.resolve();
   return {
     async read() {
       cache ??= file ? await readJsonFile(file, { connections: {}, llm: {} }) : { connections: {}, llm: {} };
       return structuredClone(cache);
     },
-    async update(mutator) {
-      const value = await this.read();
-      mutator(value);
-      if (file) {
-        await writeFile(`${file}.tmp`, JSON.stringify(value, null, 2), { mode: 0o600 });
-        await rename(`${file}.tmp`, file);
-      }
-      cache = value;
+    // Serialized like the state store so concurrent connection edits never drop each other's secrets.
+    update(mutator) {
+      const next = chain.then(async () => {
+        const value = await this.read();
+        mutator(value);
+        if (file) {
+          await writeFile(`${file}.tmp`, JSON.stringify(value, null, 2), { mode: 0o600 });
+          await rename(`${file}.tmp`, file);
+        }
+        cache = value;
+      });
+      chain = next.catch(() => {});
+      return next;
     },
   };
 }

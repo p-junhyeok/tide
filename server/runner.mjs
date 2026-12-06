@@ -8,6 +8,7 @@ export function createRunner(app) {
   let chain = Promise.resolve();
   const active = new Map();
   const controllers = new Map();
+  const started = new Set();
 
   async function context(state, workflowId, runId) {
     return {
@@ -24,15 +25,38 @@ export function createRunner(app) {
   }
 
   async function execute(workflowId, runId, metadata) {
+    started.add(runId);
     const state = app.store.read();
     const workflow = state.workflows.find((item) => item.id === workflowId);
-    const writeRun = (run) =>
+    const persistRun = (run) =>
       app.store.update((draft) => {
         const index = draft.runs.findIndex((item) => item.id === run.id);
         const value = { ...structuredClone(run), ...metadata };
         if (index >= 0) draft.runs[index] = value;
         else draft.runs.unshift(value);
       });
+    // Progress events rewrite state.json; coalesce them to at most one write per 500ms (the UI polls at 1s).
+    let lastWrite = 0;
+    let pending = null;
+    const writeRun = async (run) => {
+      const snapshot = structuredClone(run);
+      if (Date.now() - lastWrite >= 500) {
+        lastWrite = Date.now();
+        pending = null;
+        return persistRun(snapshot);
+      }
+      if (!pending) {
+        pending = snapshot;
+        setTimeout(() => {
+          if (pending) {
+            const latest = pending;
+            pending = null;
+            lastWrite = Date.now();
+            persistRun(latest).catch(() => {});
+          }
+        }, 500).unref();
+      } else pending = snapshot;
+    };
     try {
       if (!workflow) throw new Error("실행할 워크플로를 찾을 수 없습니다.");
       const { run, datasets } = await executeWorkflow(workflow, await context(state, workflowId, runId), {
@@ -40,6 +64,7 @@ export function createRunner(app) {
         trigger: metadata.trigger,
         onProgress: writeRun,
       });
+      pending = null;
       await app.store.update((draft) => {
         const index = draft.runs.findIndex((item) => item.id === run.id);
         draft.runs[index] = { ...run, ...metadata };
@@ -60,7 +85,8 @@ export function createRunner(app) {
         error: error.message,
         summary: {},
       };
-      await writeRun(failed);
+      pending = null;
+      await persistRun(failed);
       return { run: { ...failed, ...metadata }, datasets: [] };
     }
   }
@@ -68,12 +94,19 @@ export function createRunner(app) {
   return {
     isActive: (workflowId) => active.has(workflowId),
     // Cooperative cancel: queued runs never start; running runs stop before the next node and kill crawlers.
-    cancel(runId) {
+    async cancel(runId) {
       const controller = controllers.get(runId);
       if (!controller) return false;
       controller.abort();
+      // A run still waiting in the queue is shown as cancelled right away; execute() skips its nodes later.
+      if (!started.has(runId))
+        await app.store.update((draft) => {
+          const run = draft.runs.find((item) => item.id === runId);
+          if (run && run.status === "queued") Object.assign(run, { status: "cancelled", error: "사용자가 실행을 취소했습니다.", finishedAt: new Date().toISOString() });
+        });
       return true;
     },
+    busy: () => active.size > 0,
     // Resolves immediately with the queued run id; `done` settles when the run finished.
     async start(workflowId, metadata = { trigger: "manual" }) {
       const state = app.store.read();
@@ -105,6 +138,7 @@ export function createRunner(app) {
         .finally(() => {
           active.delete(workflowId);
           controllers.delete(runId);
+          started.delete(runId);
         });
       chain = done.catch(() => {});
       return { runId, done };

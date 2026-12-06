@@ -89,12 +89,14 @@ export function allowedHost(hostHeader) {
 }
 
 async function handleMcpHttp(request, app) {
-  if (!allowedMcpOrigin(request.headers.get("origin"), new URL(request.url).host))
+  if (!allowedMcpOrigin(request.headers.get("origin"), new URL(request.url).origin))
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Origin not allowed" } }, { status: 403 });
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
   const version = request.headers.get("mcp-protocol-version");
   if (version && !MCP_VERSIONS.includes(version))
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: `Unsupported MCP-Protocol-Version: ${version}` } }, { status: 400 });
+  if (!request.headers.get("content-type")?.includes("application/json"))
+    return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Content-Type must be application/json" } }, { status: 415 });
   let message;
   try {
     message = await request.json();

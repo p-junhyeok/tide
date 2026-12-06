@@ -252,3 +252,33 @@ test("HTTP connection tokens are never sent to a different host", async () => {
   assert.match(run.nodes[0].error, /다른 호스트로는 인증 정보를 보낼 수 없습니다/);
   await app.close();
 });
+
+test("SQL guard: CTE names are scoped and file-like names, SHOW and main.* are rejected", async () => {
+  const app = await readyApp();
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const dir = await mkdtemp(path.join(tmpdir(), "tide-guard-"));
+  const file = path.join(dir, "secrets.json");
+  await writeFile(file, JSON.stringify({ password: "guarded" }));
+  await app.warehouse.run("CREATE TABLE main.secret AS SELECT 'hidden' AS v");
+  const payloads = [
+    "SELECT * FROM (WITH secret AS (SELECT 1) SELECT 1) q, secret",
+    `SELECT * FROM (WITH "${file}" AS (SELECT 1) SELECT 1) q, "${file}"`,
+    `WITH x AS (SELECT * FROM "${file}") SELECT * FROM x`,
+    "SELECT * FROM secret",
+    "SHOW ALL TABLES",
+    "SHOW TABLES",
+    "DESCRIBE mart.product_latest",
+  ];
+  for (const sql of payloads) {
+    const res = await call(app, "/api/query", "POST", { sql });
+    assert.equal(res.status, 400, `should block: ${sql}`);
+    assert.equal(JSON.stringify(res.body).includes("guarded"), false);
+  }
+  const ok = await call(app, "/api/query", "POST", { sql: "WITH a AS (SELECT * FROM mart.product_latest), b AS (SELECT * FROM a) SELECT count(*) AS n FROM (WITH c AS (SELECT * FROM b) SELECT * FROM c)" });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.rows[0].n, 12);
+  await rm(dir, { recursive: true, force: true });
+  await app.close();
+});

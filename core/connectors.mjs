@@ -1,4 +1,7 @@
 import { lookup } from "node:dns/promises";
+import { lookup as dnsLookupCb } from "node:dns";
+import http from "node:http";
+import https from "node:https";
 import { isIP } from "node:net";
 import path from "node:path";
 import { sampleRecords } from "./samples.mjs";
@@ -59,24 +62,52 @@ export async function assertFetchable(input) {
   return url;
 }
 
-async function boundedJson(response) {
-  if (Number(response.headers.get("content-length") ?? 0) > MAX_RESPONSE)
-    throw new Error("외부 응답은 20MB 이하만 지원합니다.");
-  const reader = response.body.getReader();
-  const chunks = [];
-  let size = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_RESPONSE) {
-      await reader.cancel();
-      throw new Error("외부 응답은 20MB 이하만 지원합니다.");
-    }
-    chunks.push(value);
-  }
+// The address check runs inside the socket's own DNS lookup, so the IP that was vetted is the IP that is
+// connected to (no second resolution a rebinding domain could flip to 127.0.0.1).
+function guardedLookup(hostname, options, callback) {
+  dnsLookupCb(hostname, { all: true }, (error, addresses) => {
+    if (error) return callback(error);
+    if (!allowPrivate() && (!addresses.length || addresses.some((item) => !isPublicAddress(item.address))))
+      return callback(Object.assign(new Error("사설 네트워크 주소에는 연결할 수 없습니다. 필요하면 TIDE_ALLOW_PRIVATE_NETWORK=1로 허용하세요."), { code: "EPRIVATE" }));
+    if (options?.all) return callback(null, addresses);
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+}
+
+export function httpRequest(url, { headers = {}, timeoutMs = 15000, signal } = {}) {
+  const target = new URL(url);
+  const client = target.protocol === "https:" ? https : http;
+  return new Promise((resolve, reject) => {
+    const request = client.request(target, { method: "GET", headers, lookup: guardedLookup, timeout: timeoutMs, signal }, (response) => {
+      if (response.statusCode >= 300 && response.statusCode < 400) {
+        response.resume();
+        return reject(new Error(`외부 API가 다른 주소로 이동시켰습니다(HTTP ${response.statusCode}). 리다이렉트는 따르지 않으니 최종 주소를 입력하세요.`));
+      }
+      if (Number(response.headers["content-length"] ?? 0) > MAX_RESPONSE) {
+        response.destroy();
+        return reject(new Error("외부 응답은 20MB 이하만 지원합니다."));
+      }
+      const chunks = [];
+      let size = 0;
+      response.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > MAX_RESPONSE) {
+          response.destroy();
+          reject(new Error("외부 응답은 20MB 이하만 지원합니다."));
+        } else chunks.push(chunk);
+      });
+      response.on("end", () => resolve({ status: response.statusCode, body: Buffer.concat(chunks) }));
+      response.on("error", reject);
+    });
+    request.on("timeout", () => request.destroy(Object.assign(new Error(`외부 응답이 ${timeoutMs / 1000}초를 넘었습니다.`), { name: "TimeoutError" })));
+    request.on("error", (error) => reject(error.code === "EPRIVATE" || error.name === "TimeoutError" ? error : new Error(`외부 API에 연결하지 못했습니다: ${error.message}`)));
+    request.end();
+  });
+}
+
+function parseJson(buffer) {
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(buffer.toString("utf8"));
   } catch {
     throw new Error("외부 API 응답이 올바른 JSON이 아닙니다.");
   }
@@ -116,7 +147,7 @@ export function resolveHttpUrl(config, connection) {
   return resolved.toString();
 }
 
-export async function fetchHttpRecords(config, connection, secret, log = () => {}) {
+export async function fetchHttpRecords(config, connection, secret, log = () => {}, signal) {
   const base = resolveHttpUrl(config, connection);
   if (!base) throw new Error("HTTP API 주소를 입력하세요.");
   const headers = authHeaders(connection, secret);
@@ -124,11 +155,12 @@ export async function fetchHttpRecords(config, connection, secret, log = () => {
   const maxPages = pagination ? Math.min(Math.max(Number(pagination.maxPages) || 5, 1), 100) : 1;
   const records = [];
   for (let page = 0; page < maxPages; page++) {
+    if (signal?.aborted) throw Object.assign(new Error("사용자가 실행을 취소했습니다."), { kind: "cancelled" });
     const url = await assertFetchable(base);
     if (pagination) url.searchParams.set(pagination.param || "page", String((Number(pagination.start) || 1) + page));
-    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15000), headers });
-    if (!response.ok) throw new Error(`외부 API가 HTTP ${response.status} 상태를 반환했습니다. (${url.pathname})`);
-    const rows = pickRecords(await boundedJson(response), config.recordsPath);
+    const response = await httpRequest(url, { headers, signal });
+    if (response.status < 200 || response.status >= 300) throw new Error(`외부 API가 HTTP ${response.status} 상태를 반환했습니다. (${url.pathname})`);
+    const rows = pickRecords(parseJson(response.body), config.recordsPath);
     if (pagination) log(`페이지 ${url.searchParams.get(pagination.param || "page")}: ${rows.length}건`);
     if (!rows.length) break;
     records.push(...rows);
@@ -210,7 +242,7 @@ export async function loadSource(node, ctx, log) {
     return warehouse.loadFile(id, file, upload.format, mode);
   }
   if (c.kind === "http") {
-    const rows = await fetchHttpRecords(c, connection, secret, log);
+    const rows = await fetchHttpRecords(c, connection, secret, log, ctx.signal);
     log(`HTTP 응답에서 ${rows.length}건을 읽었습니다.`);
     return warehouse.loadRecords(id, rows, mode);
   }

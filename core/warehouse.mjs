@@ -227,8 +227,12 @@ export async function openWarehouse(file = ":memory:") {
 
   async function materialize(id, selectSql, materialized = "table") {
     const target = tableRef(id);
-    await dropOtherKind(id, materialized === "view" ? "view" : "table");
-    await run(`CREATE OR REPLACE ${materialized === "view" ? "VIEW" : "TABLE"} ${target} AS ${selectSql}`);
+    const existing = await tableInfo(id);
+    const kind = materialized === "view" ? "view" : "table";
+    await transaction(async (tx) => {
+      if (existing && existing.kind !== kind) await tx.run(`DROP ${existing.kind === "view" ? "VIEW" : "TABLE"} ${target}`);
+      await tx.run(`CREATE OR REPLACE ${kind === "view" ? "VIEW" : "TABLE"} ${target} AS ${selectSql}`);
+    });
     return tableInfo(id);
   }
 
@@ -284,28 +288,35 @@ export async function openWarehouse(file = ":memory:") {
       );
     if (ast.statements.length !== 1)
       throw new Error("SQL 문은 하나만 입력하세요. 세미콜론으로 여러 문장을 넣을 수 없습니다.");
-    const ctes = new Set();
     const tables = new Set();
-    const walk = (node) => {
-      if (Array.isArray(node)) return node.forEach(walk);
+    // CTE names are scoped: a CTE declared inside a subquery must not whitelist the same unqualified name
+    // elsewhere, because DuckDB resolves unknown unqualified names to main.* or to file replacement scans.
+    const walk = (node, scopes) => {
+      if (Array.isArray(node)) return node.forEach((child) => walk(child, scopes));
       if (!node || typeof node !== "object") return;
-      if (node.cte_map?.map) for (const entry of node.cte_map.map) ctes.add(entry.key);
+      if (node.cte_map?.map?.length) scopes = [...scopes, new Set(node.cte_map.map.map((entry) => String(entry.key).toLowerCase()))];
       if (node.type === "TABLE_FUNCTION")
         throw new Error("파일·네트워크를 읽는 테이블 함수는 사용할 수 없습니다.");
+      if (node.type === "SHOW_REF") throw new Error("SHOW·DESCRIBE 문은 사용할 수 없습니다. list_datasets로 구조를 확인하세요.");
       if (node.class === "FUNCTION" && DENIED_FUNCTIONS.test(node.function_name ?? ""))
         throw new Error(`사용할 수 없는 함수입니다: ${node.function_name}`);
       if (node.type === "BASE_TABLE") {
+        const name = String(node.table_name ?? "");
         if (node.catalog_name) throw new Error("다른 데이터베이스는 조회할 수 없습니다.");
-        if (!node.schema_name && ctes.has(node.table_name)) return;
-        if (!allowSchemas.has(String(node.schema_name ?? "").toLowerCase()))
+        if (/[/\\.:]/.test(name)) throw new Error(`파일이나 주소처럼 보이는 테이블 이름은 사용할 수 없습니다: ${name}`);
+        if (!node.schema_name) {
+          if (scopes.some((frame) => frame.has(name.toLowerCase()))) return;
+          throw new Error(`${name}: 스키마를 붙여 ${[...allowSchemas].join(", ")} 중 하나의 테이블을 조회하세요. 예: mart.product_latest`);
+        }
+        if (!allowSchemas.has(String(node.schema_name).toLowerCase()))
           throw new Error(
-            `${node.schema_name ? `${node.schema_name}.` : ""}${node.table_name}: ${[...allowSchemas].join(", ")} 스키마의 테이블만 조회할 수 있습니다. 예: mart.product_latest`,
+            `${node.schema_name}.${name}: ${[...allowSchemas].join(", ")} 스키마의 테이블만 조회할 수 있습니다. 예: mart.product_latest`,
           );
-        tables.add(`${node.schema_name}.${node.table_name}`.toLowerCase());
+        tables.add(`${node.schema_name}.${name}`.toLowerCase());
       }
-      for (const value of Object.values(node)) walk(value);
+      for (const value of Object.values(node)) walk(value, scopes);
     };
-    walk(ast.statements);
+    walk(ast.statements, []);
     return [...tables];
   }
 
@@ -327,6 +338,24 @@ export async function openWarehouse(file = ":memory:") {
         throw new Error(friendlySqlError(error));
       } finally {
         clearTimeout(timer);
+      }
+    });
+  }
+
+  // Runs fn({run, query}) on one connection inside BEGIN/COMMIT; any error rolls everything back.
+  async function transaction(fn) {
+    return withConnection(async (c) => {
+      await c.run("BEGIN TRANSACTION");
+      try {
+        const result = await fn({
+          run: (sql, params) => c.run(sql, params),
+          query: async (sql, params) => toPlain(await c.runAndReadAll(sql, params)),
+        });
+        await c.run("COMMIT");
+        return result;
+      } catch (error) {
+        await c.run("ROLLBACK");
+        throw error;
       }
     });
   }
@@ -363,6 +392,7 @@ export async function openWarehouse(file = ":memory:") {
     testDatabase,
     materialize,
     publish,
+    transaction,
     runTests,
     assertSelectOnly,
     select,

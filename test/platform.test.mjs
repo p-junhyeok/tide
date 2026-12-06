@@ -372,16 +372,50 @@ test("preview errors are Korean without wrapper SQL; trailing semicolons are acc
 test("orphaned crawler processes from a crashed server are killed on start", async () => {
   const { spawn } = await import("node:child_process");
   const { trackCrawlerPids } = await import("../core/crawler.mjs");
-  const dir = await mkdtemp(path.join(tmpdir(), "tide-orphan-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "tide-crawler-"));
   await writeFile(path.join(dir, "main.py"), "import time\ntime.sleep(60)\n");
   const child = spawn("python3", ["main.py"], { cwd: dir, detached: true, stdio: "ignore" });
   await new Promise((r) => setTimeout(r, 300));
-  const pids = path.join(dir, "pids");
-  await (await import("node:fs/promises")).mkdir(pids);
+  const pids = await mkdtemp(path.join(tmpdir(), "tide-pids-"));
   await writeFile(path.join(pids, String(child.pid)), dir);
   await writeFile(path.join(pids, "999999"), dir);
+  await writeFile(path.join(pids, "1"), "/not/a/crawler/folder");
   const exited = new Promise((resolve) => child.on("exit", resolve));
-  assert.deepEqual(await trackCrawlerPids(pids), [child.pid]);
+  assert.deepEqual(await trackCrawlerPids(pids), [child.pid], "only the live crawler with its scratch folder is killed");
   await exited;
-  await rm(dir, { recursive: true, force: true });
+  await assert.rejects(readFile(path.join(dir, "main.py")), "the orphaned scratch folder is removed");
+  await rm(pids, { recursive: true, force: true });
+});
+
+test("queued runs cancel immediately; model names reserve the __tide_ prefix and length", async () => {
+  const app = await testApp();
+  const slow = (await call(app, "/api/crawlers", "POST", { name: "대기용", code: "import time\ntime.sleep(20)\nprint('[]')" })).body;
+  const first = (await call(app, "/api/workflows", "POST", { name: "먼저" })).body;
+  await saveWorkflow(app, { ...first, nodes: [node("c", "source", "느림", { kind: "crawler", crawlerId: slow.id, table: "slow_first" })], edges: [] });
+  const running = (await call(app, `/api/workflows/${first.id}/run`, "POST", {})).body;
+  const queued = (await call(app, "/api/workflows/wf-commerce/run", "POST", {})).body;
+  assert.equal((await call(app, `/api/runs/${queued.runId}/cancel`, "POST", {})).status, 202);
+  assert.equal((await call(app, `/api/runs/${queued.runId}`)).body.status, "cancelled");
+  await call(app, `/api/runs/${running.runId}/cancel`, "POST", {});
+  await app.runner.idle();
+  assert.equal((await call(app, `/api/runs/${queued.runId}`)).body.status, "cancelled");
+  const wf = (await call(app, "/api/workflows", "POST", { name: "이름" })).body;
+  const src = node("s", "source", "원천", { kind: "sample", sample: "customers", table: "people_names" });
+  for (const name of ["__tide_x", "m".repeat(57)]) {
+    const res = await saveWorkflow(app, { ...wf, nodes: [src, node("m", "model", "모델", { name, layer: "mart", sql: "select * from {{ source('people_names') }}" })], edges: [{ source: "s", target: "m" }] });
+    assert.equal(res.status, 400, name);
+  }
+  await app.close();
+});
+
+test("HTTP requests vet the IP inside the socket lookup (no second DNS resolution to rebind)", async (t) => {
+  const { httpRequest } = await import("../core/connectors.mjs");
+  const server = http.createServer((req, res) => res.end("[]"));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const url = `http://localhost:${server.address().port}/`;
+  await assert.rejects(httpRequest(url), /사설 네트워크 주소/);
+  process.env.TIDE_ALLOW_PRIVATE_NETWORK = "1";
+  t.after(() => delete process.env.TIDE_ALLOW_PRIVATE_NETWORK);
+  assert.equal((await httpRequest(url)).status, 200);
 });

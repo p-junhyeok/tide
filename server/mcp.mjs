@@ -55,13 +55,8 @@ export async function handleMcpMessage(message, deps) {
   }
 }
 
-// DNS-rebinding guard: browsers always send Origin; only same-host local origins may call /mcp.
-export function allowedMcpOrigin(origin, host) {
-  if (!origin) return true;
-  try {
-    const url = new URL(origin);
-    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.host === host;
-  } catch {
-    return false;
-  }
+// Browsers always send Origin on cross-site POSTs; only Tide's own origin may call /mcp from a page.
+// Non-browser clients (Claude Code, the stdio bridge) send no Origin.
+export function allowedMcpOrigin(origin, selfOrigin) {
+  return !origin || origin === selfOrigin;
 }

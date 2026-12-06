@@ -66,41 +66,44 @@ export async function buildGraph(node, ctx, log) {
   for (const e of entities) await assertColumns(warehouse, e.model, [e.key, e.title, ...(e.properties ?? [])], e.name);
   for (const r of relations) await assertColumns(warehouse, r.model, [r.from.column, r.to.column], r.type);
   const updatedAt = new Date().toISOString();
-  await warehouse.run("DELETE FROM graph.edges WHERE workflow_id = ?", [workflowId]);
-  await warehouse.run("DELETE FROM graph.nodes WHERE workflow_id = ?", [workflowId]);
+  // One transaction: a failed rebuild keeps the previous graph, and readers never see a half-built one.
   let nodeCount = 0;
-  for (const e of entities) {
-    const props = (e.properties ?? []).filter((p) => p !== e.key);
-    const struct = props.length ? `to_json({${props.map((p) => `${quoteLiteral(p)}: any_value(${quoteIdent(p)})`).join(", ")}})` : "'{}'::JSON";
-    const title = e.title ? `any_value(CAST(${quoteIdent(e.title)} AS VARCHAR))` : "NULL";
-    await warehouse.run(
-      `INSERT INTO graph.nodes
-       SELECT ? || ':' || k, ?, ?, k, coalesce(t, k), props, ?, ?, ?, ?
-       FROM (SELECT CAST(${quoteIdent(e.key)} AS VARCHAR) AS k, ${title} AS t, ${struct} AS props
-             FROM ${tableRef(e.model)} WHERE ${quoteIdent(e.key)} IS NOT NULL GROUP BY 1)`,
-      [e.name, e.name, e.label || e.name, e.model, workflowId, runId, updatedAt],
-    );
-    const count = (await warehouse.query("SELECT count(*)::BIGINT AS n FROM graph.nodes WHERE workflow_id = ? AND entity = ?", [workflowId, e.name])).rows[0].n;
-    nodeCount += count;
-    log(`엔티티 ${e.name}${e.label ? `(${e.label})` : ""}: ${count.toLocaleString()}개 노드 ← ${e.model}.${e.key}`);
-  }
   let edgeCount = 0;
-  for (const r of relations) {
-    const from = `${quoteLiteral(r.from.entity)} || ':' || CAST(${quoteIdent(r.from.column)} AS VARCHAR)`;
-    const to = `${quoteLiteral(r.to.entity)} || ':' || CAST(${quoteIdent(r.to.column)} AS VARCHAR)`;
-    const candidates = `SELECT DISTINCT ${from} AS s, ${to} AS t FROM ${tableRef(r.model)} WHERE ${quoteIdent(r.from.column)} IS NOT NULL AND ${quoteIdent(r.to.column)} IS NOT NULL`;
-    const total = (await warehouse.query(`SELECT count(*)::BIGINT AS n FROM (${candidates})`)).rows[0].n;
-    await warehouse.run(
-      `INSERT INTO graph.edges
-       SELECT s, t, ?, ?, ?, ?, ?, ? FROM (${candidates}) c
-       WHERE EXISTS (SELECT 1 FROM graph.nodes n WHERE n.id = c.s AND n.workflow_id = ?)
-         AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.id = c.t AND n.workflow_id = ?)`,
-      [r.type, r.label || r.type, r.model, workflowId, runId, updatedAt, workflowId, workflowId],
-    );
-    const count = (await warehouse.query("SELECT count(*)::BIGINT AS n FROM graph.edges WHERE workflow_id = ? AND type = ?", [workflowId, r.type])).rows[0].n;
-    edgeCount += count;
-    log(`관계 ${r.from.entity} -[${r.type}]-> ${r.to.entity}: ${count.toLocaleString()}개${total > count ? ` (연결 대상이 없는 ${total - count}건 제외)` : ""}`);
-  }
+  await warehouse.transaction(async (tx) => {
+    await tx.run("DELETE FROM graph.edges WHERE workflow_id = ?", [workflowId]);
+    await tx.run("DELETE FROM graph.nodes WHERE workflow_id = ?", [workflowId]);
+    for (const e of entities) {
+      const props = (e.properties ?? []).filter((p) => p !== e.key);
+      const struct = props.length ? `to_json({${props.map((p) => `${quoteLiteral(p)}: any_value(${quoteIdent(p)})`).join(", ")}})` : "'{}'::JSON";
+      const title = e.title ? `any_value(CAST(${quoteIdent(e.title)} AS VARCHAR))` : "NULL";
+      await tx.run(
+        `INSERT INTO graph.nodes
+         SELECT ? || ':' || k, ?, ?, k, coalesce(t, k), props, ?, ?, ?, ?
+         FROM (SELECT CAST(${quoteIdent(e.key)} AS VARCHAR) AS k, ${title} AS t, ${struct} AS props
+               FROM ${tableRef(e.model)} WHERE ${quoteIdent(e.key)} IS NOT NULL GROUP BY 1)`,
+        [e.name, e.name, e.label || e.name, e.model, workflowId, runId, updatedAt],
+      );
+      const count = (await tx.query("SELECT count(*)::BIGINT AS n FROM graph.nodes WHERE workflow_id = ? AND entity = ?", [workflowId, e.name])).rows[0].n;
+      nodeCount += count;
+      log(`엔티티 ${e.name}${e.label ? `(${e.label})` : ""}: ${count.toLocaleString()}개 노드 ← ${e.model}.${e.key}`);
+    }
+    for (const r of relations) {
+      const from = `${quoteLiteral(r.from.entity)} || ':' || CAST(${quoteIdent(r.from.column)} AS VARCHAR)`;
+      const to = `${quoteLiteral(r.to.entity)} || ':' || CAST(${quoteIdent(r.to.column)} AS VARCHAR)`;
+      const candidates = `SELECT DISTINCT ${from} AS s, ${to} AS t FROM ${tableRef(r.model)} WHERE ${quoteIdent(r.from.column)} IS NOT NULL AND ${quoteIdent(r.to.column)} IS NOT NULL`;
+      const total = (await tx.query(`SELECT count(*)::BIGINT AS n FROM (${candidates})`)).rows[0].n;
+      await tx.run(
+        `INSERT INTO graph.edges
+         SELECT s, t, ?, ?, ?, ?, ?, ? FROM (${candidates}) c
+         WHERE EXISTS (SELECT 1 FROM graph.nodes n WHERE n.id = c.s AND n.workflow_id = ?)
+           AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.id = c.t AND n.workflow_id = ?)`,
+        [r.type, r.label || r.type, r.model, workflowId, runId, updatedAt, workflowId, workflowId],
+      );
+      const count = (await tx.query("SELECT count(*)::BIGINT AS n FROM graph.edges WHERE workflow_id = ? AND type = ?", [workflowId, r.type])).rows[0].n;
+      edgeCount += count;
+      log(`관계 ${r.from.entity} -[${r.type}]-> ${r.to.entity}: ${count.toLocaleString()}개${total > count ? ` (연결 대상이 없는 ${total - count}건 제외)` : ""}`);
+    }
+  });
   const upstream = [...new Set([...entities, ...relations].map((item) => item.model))];
   const datasets = [];
   for (const id of ["graph.nodes", "graph.edges"]) {

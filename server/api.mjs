@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { validateWorkflow, workspaceIndex, previewModel, resolverFor, newNode, outputOf, compileSql } from "../core/workflow.mjs";
 import { commerceWorkflow } from "../core/state.mjs";
 import { computeNextRun, validateScheduleConfig, recordScheduleResult } from "../core/scheduler.mjs";
-import { CONNECTION_TYPES, FILE_FORMATS, assertFetchable, databaseSource, fetchHttpRecords, redactSecrets } from "../core/connectors.mjs";
+import { CONNECTION_TYPES, FILE_FORMATS, assertFetchable, databaseSource, fetchHttpRecords, httpRequest, redactSecrets } from "../core/connectors.mjs";
 import { validateCrawler, runCrawler } from "../core/crawler.mjs";
 import { suggestGraph, searchEntities, getEntity, subgraph, graphStats, lineageGraph, lineageOf } from "../core/graph.mjs";
 import { ask } from "../core/assistant.mjs";
@@ -206,7 +206,10 @@ route("PUT", /^\/api\/workflows\/([^/]+)$/, async ({ app, request, match }) => {
     }
   }
   await app.store.update((draft) => {
+    // Re-validate against the latest state so two concurrent saves cannot both claim one table name.
+    validateWorkflow(workflow, workspaceIndex(draft, match[1]));
     const index = draft.workflows.findIndex((w) => w.id === match[1]);
+    if (index < 0) throw notFound("워크플로");
     draft.workflows[index] = workflow;
   });
   return json(workflow);
@@ -221,6 +224,7 @@ route("DELETE", /^\/api\/workflows\/([^/]+)$/, async ({ app, match, url }) => {
   if (state.schedules.some((s) => s.workflowId === match[1])) throw new Error("이 워크플로를 실행하는 스케줄을 먼저 삭제하세요.");
   const tables = workflow.nodes.map(outputOf).filter(Boolean);
   const dropData = url.searchParams.get("dropData") === "true";
+  if (dropData && app.runner.busy()) throw new HttpError(409, "실행 중인 작업이 있어 데이터를 지울 수 없습니다. 실행이 끝난 뒤 다시 시도하세요.");
   if (dropData) {
     for (const id of tables) await app.warehouse.drop(id);
     if (await app.warehouse.tableInfo("graph.nodes")) {
@@ -269,7 +273,7 @@ route("POST", /^\/api\/workflows\/([^/]+)\/preview$/, async ({ app, request, mat
 route("POST", /^\/api\/runs\/([^/]+)\/cancel$/, async ({ app, match }) => {
   const run = app.store.read().runs.find((r) => r.id === match[1]);
   if (!run) throw notFound("실행 기록");
-  if (!app.runner.cancel(run.id)) throw new HttpError(409, "이미 끝난 실행은 취소할 수 없습니다.");
+  if (!(await app.runner.cancel(run.id))) throw new HttpError(409, "이미 끝난 실행은 취소할 수 없습니다.");
   return json({ cancelling: true, runId: run.id }, 202);
 });
 
@@ -347,6 +351,7 @@ route("POST", /^\/api\/schedules\/([^/]+)\/run-now$/, async ({ app, match, url }
     await recordScheduleResult(app.store, schedule.id, result, null);
     return result;
   });
+  finished.catch((error) => console.error("즉시 실행 결과 기록 실패:", error.message));
   if (url.searchParams.get("wait") === "true") {
     const result = await finished;
     return json({ ...result, schedule: app.store.read().schedules.find((s) => s.id === schedule.id) });
@@ -480,8 +485,10 @@ route("POST", /^\/api\/connections\/([^/]+)\/test$/, async ({ app, request, matc
         Object.assign(patch, { status: "connected", detail: `${rows.length}건을 읽었습니다.`, sample: rows.slice(0, 5) });
       } else {
         const url = await assertFetchable(connection.url);
-        const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000), method: "GET" });
-        await response.body?.cancel();
+        const response = await httpRequest(url, { timeoutMs: 10000 }).catch((error) => {
+          if (/이동시켰습니다/.test(error.message)) return { status: 302 };
+          throw error;
+        });
         Object.assign(patch, { status: response.status < 500 ? "connected" : "failed", detail: `HTTP ${response.status}` });
       }
     } else {

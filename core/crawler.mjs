@@ -17,13 +17,16 @@ export async function trackCrawlerPids(dir) {
     const pid = Number(name);
     const marker = await readFile(path.join(dir, name), "utf8").catch(() => "");
     const command = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
-    // Only kill if the PID still belongs to a crawler started from that scratch folder (PIDs get reused).
-    if (pid && marker && command.includes("main.py")) {
+    // Only kill if the PID still runs main.py and its scratch folder still exists (PIDs get reused; the
+    // folder is deleted when a crawler ends normally).
+    const scratchExists = marker.includes("tide-crawler-") && (await stat(marker).then(() => true, () => false));
+    if (pid && scratchExists && command.includes("main.py")) {
       try {
         process.kill(-pid, "SIGKILL");
         killed.push(pid);
       } catch {}
     }
+    if (scratchExists) await rm(marker, { recursive: true, force: true });
     await rm(path.join(dir, name), { force: true });
   }
   return killed;
